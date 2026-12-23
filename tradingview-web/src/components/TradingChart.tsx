@@ -16,7 +16,6 @@ import {
   AlignJustify,
   Brush,
   ChevronRight,
-  Circle,
   Crosshair,
   Eye,
   EyeOff,
@@ -24,7 +23,6 @@ import {
   GripVertical,
   Lock,
   Magnet,
-  Minus,
   Pause,
   Play,
   Ruler,
@@ -102,6 +100,26 @@ type FlyoutGroup = 'cursor' | 'trend' | 'forecast' | 'shape' | 'emoji' | null;
 
 const EMOJI_CHOICES = ['🚀', '🎯', '🔥', '⚠️', '💰', '📈', '📉'];
 
+function LongPositionIcon() {
+  return (
+    <svg viewBox="0 0 18 18" className="h-[17px] w-[17px]" fill="none" stroke="currentColor" strokeWidth="1.3">
+      <rect x="3" y="3" width="12" height="6" fill="rgba(8,153,129,0.28)" stroke="#089981" rx="1" />
+      <rect x="3" y="10" width="12" height="4" fill="rgba(242,54,69,0.28)" stroke="#f23645" rx="1" />
+      <line x1="2" y1="9.5" x2="16" y2="9.5" stroke="currentColor" />
+    </svg>
+  );
+}
+
+function ShortPositionIcon() {
+  return (
+    <svg viewBox="0 0 18 18" className="h-[17px] w-[17px]" fill="none" stroke="currentColor" strokeWidth="1.3">
+      <rect x="3" y="3" width="12" height="4" fill="rgba(242,54,69,0.28)" stroke="#f23645" rx="1" />
+      <rect x="3" y="8" width="12" height="6" fill="rgba(8,153,129,0.28)" stroke="#089981" rx="1" />
+      <line x1="2" y1="7.5" x2="16" y2="7.5" stroke="currentColor" />
+    </svg>
+  );
+}
+
 const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function TradingChart(
   {
     symbolItem,
@@ -158,6 +176,19 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
   const brushPointsRef = useRef<DrawingPoint[]>([]);
   const isBrushingRef = useRef(false);
 
+  const chartTypeRef = useRef<ChartStyleType>(chartType);
+  chartTypeRef.current = chartType;
+
+  const dragStateRef = useRef<{
+    id: string;
+    handle: 'tp' | 'sl' | 'width' | 'move';
+    startY: number;
+    origEntry: number;
+    origTp: number;
+    origSl: number;
+  } | null>(null);
+
+  const [posTick, setPosTick] = useState(0);
   const [tool, setTool] = useState<DrawingToolId>('cursor');
   const [flyout, setFlyout] = useState<FlyoutGroup>(null);
   const [selectedEmoji, setSelectedEmoji] = useState('🎯');
@@ -181,9 +212,9 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
   };
 
   const getMainSeries = () => {
-    if (chartType === 'line') return lineRef.current;
-    if (chartType === 'area') return areaRef.current;
-    if (chartType === 'bars') return barRef.current;
+    if (chartTypeRef.current === 'line') return lineRef.current;
+    if (chartTypeRef.current === 'area') return areaRef.current;
+    if (chartTypeRef.current === 'bars') return barRef.current;
     return candleRef.current;
   };
 
@@ -197,6 +228,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     onHistoryChange?.(undoStackRef.current.length > 0, redoStackRef.current.length > 0);
     syncHlineDrawings();
     redrawSvg();
+    setPosTick((t) => t + 1);
   };
 
   const syncHlineDrawings = () => {
@@ -248,10 +280,10 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
       }
     }
 
-    // 2. Render user drawings
+    // 2. Render passive user drawings (Long/Short boxes are rendered interactively in the sibling SVG)
     if (!hideDrawings) {
       for (const d of drawingsRef.current) {
-        if (!d.visible || d.tool === 'hline' || d.points.length === 0) continue;
+        if (!d.visible || d.tool === 'hline' || d.tool === 'long_pos' || d.tool === 'short_pos' || d.points.length === 0) continue;
         const coords = d.points.map((pt) => ({
           x: chart.timeScale().timeToCoordinate(pt.time),
           y: activeSeries.priceToCoordinate(pt.price),
@@ -294,17 +326,6 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
               parts.push(`<text x="${left + 4}" y="${y - 3}" fill="${d.color}" font-size="10">${lvl} (${val})</text>`);
             }
           });
-        } else if (d.tool === 'long_pos' || d.tool === 'short_pos') {
-          const left = Math.min(p0.x, p1.x);
-          const width = Math.max(48, Math.abs(p1.x - p0.x));
-          const rewardH = Math.max(24, Math.abs(p1.y - p0.y));
-          const riskH = Math.max(16, rewardH * 0.5);
-          const isLong = d.tool === 'long_pos';
-          const tpY = isLong ? p0.y - rewardH : p0.y;
-          const slY = isLong ? p0.y : p0.y - riskH;
-          parts.push(`<rect x="${left}" y="${tpY}" width="${width}" height="${rewardH}" fill="rgba(8,153,129,0.22)" stroke="#089981" stroke-width="1" />`);
-          parts.push(`<rect x="${left}" y="${slY}" width="${width}" height="${riskH}" fill="rgba(242,54,69,0.22)" stroke="#f23645" stroke-width="1" />`);
-          parts.push(`<text x="${left + 4}" y="${p0.y - 4}" fill="#131722" font-size="10" font-weight="700">${isLong ? 'Long' : 'Short'} R:R 2.0</text>`);
         } else if (d.tool === 'measure') {
           const diff = (p1.price - p0.price).toFixed(2);
           const pct = p0.price ? (((p1.price - p0.price) / p0.price) * 100).toFixed(2) : '0.00';
@@ -411,6 +432,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
       onHistoryChange?.(undoStackRef.current.length > 0, redoStackRef.current.length > 0);
       syncHlineDrawings();
       redrawSvg();
+      setPosTick((t) => t + 1);
     },
     redo: () => {
       const next = redoStackRef.current.pop();
@@ -421,6 +443,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
       onHistoryChange?.(undoStackRef.current.length > 0, redoStackRef.current.length > 0);
       syncHlineDrawings();
       redrawSvg();
+      setPosTick((t) => t + 1);
     },
     toggleDrawingVisible: (id: string) => {
       commitDrawings(drawingsRef.current.map((d) => (d.id === id ? { ...d, visible: !d.visible } : d)), false);
@@ -466,6 +489,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
       onPriceUpdate?.(bars[bars.length - 1].close);
     }
     redrawSvg();
+    setPosTick((t) => t + 1);
   };
 
   const syncPriceLines = (bars: Candle[], s: ChartSettings) => {
@@ -541,19 +565,81 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     bbLowerRef.current = bbLower;
     compareRef.current = cmp;
 
+    const handleSync = () => {
+      redrawSvg();
+      setPosTick((t) => t + 1);
+    };
+
     const ro = new ResizeObserver(() => {
       if (!containerRef.current) return;
       chart.applyOptions({ width: containerRef.current.clientWidth, height: containerRef.current.clientHeight });
-      redrawSvg();
+      handleSync();
     });
     ro.observe(containerRef.current);
-    chart.timeScale().subscribeVisibleTimeRangeChange(redrawSvg);
+    chart.timeScale().subscribeVisibleTimeRangeChange(handleSync);
 
     return () => {
       ro.disconnect();
       chart.remove();
     };
   }, []);
+
+  // Global drag handler for Long/Short Position TP, SL, Width, and Move handles
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const drag = dragStateRef.current;
+      const activeSeries = getMainSeries();
+      const chart = chartRef.current;
+      const svg = svgRef.current;
+      if (!drag || !activeSeries || !chart || !svg) return;
+
+      const rect = svg.getBoundingClientRect();
+      const priceAtCursor = activeSeries.coordinateToPrice(e.clientY - rect.top);
+      const timeAtCursor = chart.timeScale().coordinateToTime(e.clientX - rect.left);
+
+      drawingsRef.current = drawingsRef.current.map((d) => {
+        if (d.id !== drag.id || !d.position || d.locked) return d;
+        const p = { ...d.position };
+        const isLong = d.tool === 'long_pos';
+
+        if (drag.handle === 'tp' && priceAtCursor !== null) {
+          p.tpPrice = isLong
+            ? Math.max(p.entryPrice + 0.0001, Number(priceAtCursor))
+            : Math.min(p.entryPrice - 0.0001, Number(priceAtCursor));
+        } else if (drag.handle === 'sl' && priceAtCursor !== null) {
+          p.slPrice = isLong
+            ? Math.min(p.entryPrice - 0.0001, Number(priceAtCursor))
+            : Math.max(p.entryPrice + 0.0001, Number(priceAtCursor));
+        } else if (drag.handle === 'width' && timeAtCursor !== null) {
+          if (Number(timeAtCursor) > Number(p.startTime)) p.endTime = timeAtCursor;
+        } else if (drag.handle === 'move' && priceAtCursor !== null) {
+          const startP = activeSeries.coordinateToPrice(drag.startY - rect.top);
+          if (startP !== null) {
+            const delta = Number(priceAtCursor) - Number(startP);
+            p.entryPrice = drag.origEntry + delta;
+            p.tpPrice = drag.origTp + delta;
+            p.slPrice = drag.origSl + delta;
+          }
+        }
+        return { ...d, position: p };
+      });
+      setPosTick((t) => t + 1);
+    };
+
+    const onUp = () => {
+      if (!dragStateRef.current) return;
+      dragStateRef.current = null;
+      chartRef.current?.applyOptions({ handleScroll: true, handleScale: true });
+      onDrawingsChange?.([...drawingsRef.current]);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [onDrawingsChange]);
 
   useEffect(() => {
     const tfSec = (TIMEFRAMES.find((t) => t.value === timeframe) ?? TIMEFRAMES[2]).seconds;
@@ -657,6 +743,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     syncPriceLines(candlesDataRef.current, settings);
     syncHlineDrawings();
     redrawSvg();
+    setPosTick((t) => t + 1);
   }, [dark, settings, chartType, indicators, magnetOn, hideDrawings, symbolItem.symbol, timeframe]);
 
   useEffect(() => {
@@ -826,6 +913,41 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     const pt = toChartPoint(e);
     if (!pt) return;
 
+    if (tool === 'long_pos' || tool === 'short_pos') {
+      const tfSec = (TIMEFRAMES.find((t) => t.value === timeframe) ?? TIMEFRAMES[2]).seconds;
+      const bars = candlesDataRef.current;
+      const recent = bars.slice(-20);
+      const avgRange =
+        recent.length > 0
+          ? recent.reduce((sum, b) => sum + (b.high - b.low), 0) / recent.length
+          : Math.max(pt.price * 0.004, 0.01);
+      const risk = Math.max(avgRange * 1.5, pt.price * 0.002);
+      const reward = risk * 2;
+      const isLong = tool === 'long_pos';
+
+      commitDrawings([
+        ...drawingsRef.current,
+        {
+          id: `d_${Date.now()}`,
+          tool,
+          name: isLong ? 'Long Position' : 'Short Position',
+          points: [pt],
+          position: {
+            entryPrice: pt.price,
+            tpPrice: isLong ? pt.price + reward : pt.price - reward,
+            slPrice: isLong ? pt.price - risk : pt.price + risk,
+            startTime: pt.time,
+            endTime: (Number(pt.time) + tfSec * 18) as UTCTimestamp,
+          },
+          color: isLong ? '#089981' : '#f23645',
+          visible: true,
+          locked: false,
+        },
+      ]);
+      if (!stayInDrawing) setTool('cursor');
+      return;
+    }
+
     if (tool === 'brush') {
       isBrushingRef.current = true;
       brushPointsRef.current = [pt];
@@ -915,8 +1037,6 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         trend: 'Trend Line',
         ray: 'Ray',
         fib: 'Fib Retracement',
-        long_pos: 'Long Position',
-        short_pos: 'Short Position',
         box: 'Rectangle',
         circle: 'Circle',
         measure: 'Price Range',
@@ -1019,18 +1139,22 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
             <GitFork className="h-[17px] w-[17px]" />
           </button>
 
-          {/* Forecasting & Measurement */}
+          {/* Forecasting (Long / Short Position) */}
           <div className="relative flex items-center">
-            <button onClick={() => setTool('long_pos')} className={toolBtnCls(tool === 'long_pos' || tool === 'short_pos')} title="Forecasting (Long / Short Position)">
-              <Minus className="h-[17px] w-[17px]" />
+            <button onClick={() => setTool(tool === 'short_pos' ? 'short_pos' : 'long_pos')} className={toolBtnCls(tool === 'long_pos' || tool === 'short_pos')} title="Long / Short Position">
+              {tool === 'short_pos' ? <ShortPositionIcon /> : <LongPositionIcon />}
             </button>
             <button onClick={() => setFlyout(flyout === 'forecast' ? null : 'forecast')} className="absolute -right-1 bottom-0.5 text-[#787b86]">
               <ChevronRight className="h-2.5 w-2.5" />
             </button>
             {flyout === 'forecast' && (
-              <div className="tv-surface absolute left-11 top-0 z-40 w-36 rounded border border-[#e0e3eb] p-1 text-xs shadow-lg dark:border-[#2a2e39]">
-                <button onClick={() => { setTool('long_pos'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Long position</button>
-                <button onClick={() => { setTool('short_pos'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Short position</button>
+              <div className="tv-surface absolute left-11 top-0 z-40 w-40 rounded border border-[#e0e3eb] p-1 text-xs shadow-lg dark:border-[#2a2e39]">
+                <button onClick={() => { setTool('long_pos'); setFlyout(null); }} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">
+                  <LongPositionIcon /><span>Long position</span>
+                </button>
+                <button onClick={() => { setTool('short_pos'); setFlyout(null); }} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">
+                  <ShortPositionIcon /><span>Short position</span>
+                </button>
               </div>
             )}
           </div>
@@ -1213,13 +1337,15 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         <div className="absolute right-20 top-10 z-20 hidden items-center gap-0.5 rounded-md border border-[#e0e3eb] bg-white/95 px-1.5 py-1 shadow-md sm:flex dark:border-[#2a2e39] dark:bg-[#1e222d]/95">
           <GripVertical className="mr-0.5 h-3.5 w-3.5 text-[#787b86]" />
           <button onClick={() => setTool('trend')} title="Trend line" className={`rounded p-1 ${tool === 'trend' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><TrendingUp className="h-4 w-4" /></button>
-          <button onClick={() => setTool('short_pos')} title="Short position" className={`rounded p-1 ${tool === 'short_pos' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><Minus className="h-4 w-4" /></button>
+          <button onClick={() => setTool('short_pos')} title="Short position" className={`rounded p-1 ${tool === 'short_pos' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><ShortPositionIcon /></button>
           <button onClick={() => setTool('box')} title="Rectangle" className={`rounded p-1 ${tool === 'box' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><Square className="h-4 w-4" /></button>
-          <button onClick={() => setTool('long_pos')} title="Long position" className={`rounded p-1 ${tool === 'long_pos' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><Circle className="h-4 w-4" /></button>
+          <button onClick={() => setTool('long_pos')} title="Long position" className={`rounded p-1 ${tool === 'long_pos' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><LongPositionIcon /></button>
           <button onClick={() => setTool('fib')} title="Fib retracement" className={`rounded p-1 ${tool === 'fib' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><AlignJustify className="h-4 w-4" /></button>
         </div>
 
         <div ref={containerRef} className="h-full w-full" />
+
+        {/* Passive SVG layer (FVG zones & lines) */}
         <svg
           ref={svgRef}
           onMouseDown={handleOverlayMouseDown}
@@ -1227,6 +1353,106 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
           onMouseUp={handleOverlayMouseUp}
           className={`absolute inset-0 z-10 h-full w-full ${cursorClass}`}
         />
+
+        {/* Interactive SVG layer for Long / Short Position handles */}
+        <svg className="pointer-events-none absolute inset-0 z-10 h-full w-full">
+          {!hideDrawings &&
+            posTick >= 0 &&
+            drawingsRef.current
+              .filter((d) => (d.tool === 'long_pos' || d.tool === 'short_pos') && d.visible && d.position)
+              .map((d) => {
+                const pos = d.position!;
+                const chart = chartRef.current;
+                const series = getMainSeries();
+                if (!chart || !series) return null;
+                const x1 = chart.timeScale().timeToCoordinate(pos.startTime);
+                const x2 = chart.timeScale().timeToCoordinate(pos.endTime);
+                const yEntry = series.priceToCoordinate(pos.entryPrice);
+                const yTp = series.priceToCoordinate(pos.tpPrice);
+                const ySl = series.priceToCoordinate(pos.slPrice);
+                if (x1 === null || yEntry === null || yTp === null || ySl === null) return null;
+
+                const left = x1;
+                const width = Math.max(80, (x2 ?? x1 + 140) - x1);
+                const risk = Math.abs(pos.entryPrice - pos.slPrice);
+                const reward = Math.abs(pos.tpPrice - pos.entryPrice);
+                const rr = risk > 0 ? (reward / risk).toFixed(2) : '0.00';
+                const tpPct = pos.entryPrice > 0 ? ((reward / pos.entryPrice) * 100).toFixed(2) : '0.00';
+                const slPct = pos.entryPrice > 0 ? ((risk / pos.entryPrice) * 100).toFixed(2) : '0.00';
+
+                const startDrag = (handle: 'tp' | 'sl' | 'width' | 'move') => (e: React.PointerEvent) => {
+                  e.stopPropagation();
+                  if (lockedAll || d.locked) {
+                    showMsg('Drawing is locked');
+                    return;
+                  }
+                  chart.applyOptions({ handleScroll: false, handleScale: false });
+                  dragStateRef.current = {
+                    id: d.id,
+                    handle,
+                    startY: e.clientY,
+                    origEntry: pos.entryPrice,
+                    origTp: pos.tpPrice,
+                    origSl: pos.slPrice,
+                  };
+                };
+
+                return (
+                  <g key={d.id} className="pointer-events-auto">
+                    <rect
+                      x={left}
+                      y={Math.min(yEntry, yTp)}
+                      width={width}
+                      height={Math.max(4, Math.abs(yTp - yEntry))}
+                      fill="rgba(8,153,129,0.22)"
+                      stroke="#089981"
+                      strokeWidth="1"
+                    />
+                    <rect
+                      x={left}
+                      y={Math.min(yEntry, ySl)}
+                      width={width}
+                      height={Math.max(4, Math.abs(ySl - yEntry))}
+                      fill="rgba(242,54,69,0.22)"
+                      stroke="#f23645"
+                      strokeWidth="1"
+                    />
+                    <line
+                      x1={left}
+                      y1={yEntry}
+                      x2={left + width}
+                      y2={yEntry}
+                      stroke="#787b86"
+                      strokeWidth="5"
+                      className="cursor-move opacity-70"
+                      onPointerDown={startDrag('move')}
+                    />
+                    <text x={left + 6} y={yTp + (yTp < yEntry ? 12 : -4)} fill="#089981" fontSize="10" fontWeight="700" className="pointer-events-none select-none">
+                      {`Target: ${pos.tpPrice.toFixed(2)} (+${tpPct}%)`}
+                    </text>
+                    <text x={left + 6} y={yEntry - 5} fill={dark ? '#d1d4dc' : '#131722'} fontSize="10" fontWeight="700" className="pointer-events-none select-none">
+                      {`${d.tool === 'long_pos' ? 'Long' : 'Short'} · R:R ${rr}`}
+                    </text>
+                    <text x={left + 6} y={ySl + (ySl > yEntry ? -4 : 12)} fill="#f23645" fontSize="10" fontWeight="700" className="pointer-events-none select-none">
+                      {`Stop: ${pos.slPrice.toFixed(2)} (-${slPct}%)`}
+                    </text>
+                    <circle cx={left + width / 2} cy={yTp} r="5" fill="#ffffff" stroke="#089981" strokeWidth="2" className="cursor-ns-resize" onPointerDown={startDrag('tp')} />
+                    <circle cx={left + width / 2} cy={ySl} r="5" fill="#ffffff" stroke="#f23645" strokeWidth="2" className="cursor-ns-resize" onPointerDown={startDrag('sl')} />
+                    <circle cx={left + width} cy={yEntry} r="5" fill="#ffffff" stroke="#2962ff" strokeWidth="2" className="cursor-ew-resize" onPointerDown={startDrag('width')} />
+                    <g
+                      className="cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        commitDrawings(drawingsRef.current.filter((item) => item.id !== d.id));
+                      }}
+                    >
+                      <circle cx={left + width - 10} cy={yEntry - 10} r="7" fill="#131722" fillOpacity="0.75" />
+                      <text x={left + width - 13.5} y={yEntry - 6.5} fill="#ffffff" fontSize="10" fontWeight="700">×</text>
+                    </g>
+                  </g>
+                );
+              })}
+        </svg>
 
         {/* Bar Replay Controls */}
         {replayActive && (

@@ -33,11 +33,20 @@ export interface DrawingPoint {
   price: number;
 }
 
+export interface PositionBoxData {
+  entryPrice: number;
+  tpPrice: number;
+  slPrice: number;
+  startTime: Time;
+  endTime: Time;
+}
+
 export interface ChartDrawing {
   id: string;
   tool: Exclude<DrawingToolId, 'cursor' | 'dot' | 'arrow' | 'zoom'>;
   name: string;
   points: DrawingPoint[];
+  position?: PositionBoxData;
   color: string;
   text?: string;
   visible: boolean;
