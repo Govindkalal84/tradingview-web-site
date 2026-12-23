@@ -33,6 +33,18 @@ export interface DrawingPoint {
   price: number;
 }
 
+export interface LongPosition {
+  id: string;
+  side?: 'long' | 'short';
+  entryTime: number;
+  exitTime: number;
+  entryPrice: number;
+  targetPrice: number;
+  stopPrice: number;
+  profitColor?: string;
+  stopColor?: string;
+}
+
 export interface PositionBoxData {
   entryPrice: number;
   tpPrice: number;

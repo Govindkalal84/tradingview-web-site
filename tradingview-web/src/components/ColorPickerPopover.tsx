@@ -202,14 +202,14 @@ export default function ColorPickerPopover({
                   className="block h-3 w-full cursor-pointer appearance-none bg-transparent accent-white"
                 />
               </div>
-              <div className="flex w-14 items-center justify-center rounded-md border border-slate-300 px-1.5 py-1 text-xs font-medium tabular-nums dark:border-slate-600">
+              <div className="flex w-16 items-center justify-center gap-0.5 rounded-md border border-slate-300 px-1.5 py-1 text-xs font-medium tabular-nums dark:border-slate-600">
                 <input
                   type="number"
                   min={0}
                   max={100}
                   value={opacity}
                   onChange={(e) => onChange(formatColor(hex, Number(e.target.value) || 0))}
-                  className="w-8 bg-transparent text-right outline-none"
+                  className="w-9 bg-transparent text-right outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 />
                 <span>%</span>
               </div>
