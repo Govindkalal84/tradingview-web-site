@@ -25,10 +25,9 @@ export interface WorkspaceState {
   settings: ChartSettings;
 }
 
-const STORAGE_KEY = 'tv_workspace_v2';
+const STORAGE_KEY = 'tv_workspace_v3';
 
 export const DEFAULT_INDICATORS: ActiveIndicator[] = [
-  { id: 'ind_fvg', type: 'fvg', name: 'FVG / iFVG (Fair Value Gap)', params: '10', visible: true, color: '#089981' },
   { id: 'ind_ema20', type: 'ema20', name: 'EMA', params: '20', visible: true, color: '#2962ff' },
   { id: 'ind_vol', type: 'volume', name: 'Volume', params: 'SMA', visible: true, color: '#089981' },
 ];
