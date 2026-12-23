@@ -9,6 +9,7 @@ import {
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
+  type SeriesType,
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
@@ -36,6 +37,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import type { RangePreset } from '@/components/BottomToolbar';
+import LongPositionOverlay from '@/components/LongPositionOverlay';
 import { fetchHistoricalCandles } from '@/services/historyApi';
 import {
   calcBollinger,
@@ -55,6 +57,7 @@ import type {
   ChartStyleType,
   DrawingPoint,
   DrawingToolId,
+  LongPosition,
   PaperOrder,
   PriceAlert,
 } from '@/types/chartTools';
@@ -179,16 +182,9 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
   const chartTypeRef = useRef<ChartStyleType>(chartType);
   chartTypeRef.current = chartType;
 
-  const dragStateRef = useRef<{
-    id: string;
-    handle: 'tp' | 'sl' | 'width' | 'move';
-    startY: number;
-    origEntry: number;
-    origTp: number;
-    origSl: number;
-  } | null>(null);
-
-  const [posTick, setPosTick] = useState(0);
+  const [, setChartReadyTick] = useState(0);
+  const [positions, setPositions] = useState<LongPosition[]>([]);
+  const [isLongToolActive, setIsLongToolActive] = useState(false);
   const [tool, setTool] = useState<DrawingToolId>('cursor');
   const [flyout, setFlyout] = useState<FlyoutGroup>(null);
   const [selectedEmoji, setSelectedEmoji] = useState('🎯');
@@ -211,11 +207,11 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     window.setTimeout(() => setToast(''), 2200);
   };
 
-  const getMainSeries = () => {
-    if (chartTypeRef.current === 'line') return lineRef.current;
-    if (chartTypeRef.current === 'area') return areaRef.current;
-    if (chartTypeRef.current === 'bars') return barRef.current;
-    return candleRef.current;
+  const getMainSeries = (): ISeriesApi<SeriesType> | null => {
+    if (chartTypeRef.current === 'line') return lineRef.current as ISeriesApi<SeriesType> | null;
+    if (chartTypeRef.current === 'area') return areaRef.current as ISeriesApi<SeriesType> | null;
+    if (chartTypeRef.current === 'bars') return barRef.current as ISeriesApi<SeriesType> | null;
+    return candleRef.current as ISeriesApi<SeriesType> | null;
   };
 
   const commitDrawings = (next: ChartDrawing[], pushUndo = true) => {
@@ -228,7 +224,6 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     onHistoryChange?.(undoStackRef.current.length > 0, redoStackRef.current.length > 0);
     syncHlineDrawings();
     redrawSvg();
-    setPosTick((t) => t + 1);
   };
 
   const syncHlineDrawings = () => {
@@ -259,7 +254,6 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
 
     const parts: string[] = [];
 
-    // 1. Render FVG / iFVG zones if indicator active & visible
     const fvgInd = indicators.find((i) => i.type === 'fvg');
     if (fvgInd && fvgInd.visible) {
       for (const z of fvgZonesRef.current) {
@@ -280,7 +274,6 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
       }
     }
 
-    // 2. Render passive user drawings (Long/Short boxes are rendered interactively in the sibling SVG)
     if (!hideDrawings) {
       for (const d of drawingsRef.current) {
         if (!d.visible || d.tool === 'hline' || d.tool === 'long_pos' || d.tool === 'short_pos' || d.points.length === 0) continue;
@@ -432,7 +425,6 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
       onHistoryChange?.(undoStackRef.current.length > 0, redoStackRef.current.length > 0);
       syncHlineDrawings();
       redrawSvg();
-      setPosTick((t) => t + 1);
     },
     redo: () => {
       const next = redoStackRef.current.pop();
@@ -443,7 +435,6 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
       onHistoryChange?.(undoStackRef.current.length > 0, redoStackRef.current.length > 0);
       syncHlineDrawings();
       redrawSvg();
-      setPosTick((t) => t + 1);
     },
     toggleDrawingVisible: (id: string) => {
       commitDrawings(drawingsRef.current.map((d) => (d.id === id ? { ...d, visible: !d.visible } : d)), false);
@@ -489,7 +480,6 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
       onPriceUpdate?.(bars[bars.length - 1].close);
     }
     redrawSvg();
-    setPosTick((t) => t + 1);
   };
 
   const syncPriceLines = (bars: Candle[], s: ChartSettings) => {
@@ -564,82 +554,21 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     bbBasisRef.current = bbBasis;
     bbLowerRef.current = bbLower;
     compareRef.current = cmp;
-
-    const handleSync = () => {
-      redrawSvg();
-      setPosTick((t) => t + 1);
-    };
+    setChartReadyTick((t) => t + 1);
 
     const ro = new ResizeObserver(() => {
       if (!containerRef.current) return;
       chart.applyOptions({ width: containerRef.current.clientWidth, height: containerRef.current.clientHeight });
-      handleSync();
+      redrawSvg();
     });
     ro.observe(containerRef.current);
-    chart.timeScale().subscribeVisibleTimeRangeChange(handleSync);
+    chart.timeScale().subscribeVisibleTimeRangeChange(redrawSvg);
 
     return () => {
       ro.disconnect();
       chart.remove();
     };
   }, []);
-
-  // Global drag handler for Long/Short Position TP, SL, Width, and Move handles
-  useEffect(() => {
-    const onMove = (e: PointerEvent) => {
-      const drag = dragStateRef.current;
-      const activeSeries = getMainSeries();
-      const chart = chartRef.current;
-      const svg = svgRef.current;
-      if (!drag || !activeSeries || !chart || !svg) return;
-
-      const rect = svg.getBoundingClientRect();
-      const priceAtCursor = activeSeries.coordinateToPrice(e.clientY - rect.top);
-      const timeAtCursor = chart.timeScale().coordinateToTime(e.clientX - rect.left);
-
-      drawingsRef.current = drawingsRef.current.map((d) => {
-        if (d.id !== drag.id || !d.position || d.locked) return d;
-        const p = { ...d.position };
-        const isLong = d.tool === 'long_pos';
-
-        if (drag.handle === 'tp' && priceAtCursor !== null) {
-          p.tpPrice = isLong
-            ? Math.max(p.entryPrice + 0.0001, Number(priceAtCursor))
-            : Math.min(p.entryPrice - 0.0001, Number(priceAtCursor));
-        } else if (drag.handle === 'sl' && priceAtCursor !== null) {
-          p.slPrice = isLong
-            ? Math.min(p.entryPrice - 0.0001, Number(priceAtCursor))
-            : Math.max(p.entryPrice + 0.0001, Number(priceAtCursor));
-        } else if (drag.handle === 'width' && timeAtCursor !== null) {
-          if (Number(timeAtCursor) > Number(p.startTime)) p.endTime = timeAtCursor;
-        } else if (drag.handle === 'move' && priceAtCursor !== null) {
-          const startP = activeSeries.coordinateToPrice(drag.startY - rect.top);
-          if (startP !== null) {
-            const delta = Number(priceAtCursor) - Number(startP);
-            p.entryPrice = drag.origEntry + delta;
-            p.tpPrice = drag.origTp + delta;
-            p.slPrice = drag.origSl + delta;
-          }
-        }
-        return { ...d, position: p };
-      });
-      setPosTick((t) => t + 1);
-    };
-
-    const onUp = () => {
-      if (!dragStateRef.current) return;
-      dragStateRef.current = null;
-      chartRef.current?.applyOptions({ handleScroll: true, handleScale: true });
-      onDrawingsChange?.([...drawingsRef.current]);
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-  }, [onDrawingsChange]);
 
   useEffect(() => {
     const tfSec = (TIMEFRAMES.find((t) => t.value === timeframe) ?? TIMEFRAMES[2]).seconds;
@@ -743,7 +672,6 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     syncPriceLines(candlesDataRef.current, settings);
     syncHlineDrawings();
     redrawSvg();
-    setPosTick((t) => t + 1);
   }, [dark, settings, chartType, indicators, magnetOn, hideDrawings, symbolItem.symbol, timeframe]);
 
   useEffect(() => {
@@ -752,7 +680,6 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     }
   }, [chartType]);
 
-  // Sync alert & order price lines
   useEffect(() => {
     alertLinesRef.current.forEach((l) => candleRef.current?.removePriceLine(l));
     alertLinesRef.current = [];
@@ -793,7 +720,6 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     }
   }, [alerts, orders, symbolItem.symbol, settings.showAlertLines, settings.onlyActiveAlerts, settings.alertLineColor, settings.showPositionsAndOrders]);
 
-  // Compare symbol overlay
   useEffect(() => {
     if (!compareSymbolItem || compareSymbolItem.symbol === symbolItem.symbol) {
       compareRef.current?.applyOptions({ visible: false });
@@ -811,7 +737,6 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     };
   }, [compareSymbolItem, symbolItem.symbol, timeframe]);
 
-  // Replay mode setup & timer
   useEffect(() => {
     if (!replayActive) {
       setReplayIndex(null);
@@ -844,7 +769,6 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     return () => window.clearInterval(id);
   }, [replayPlaying, replayIndex]);
 
-  // Fetch symbol history & live feed
   useEffect(() => {
     let unsub = () => {};
     let cancelled = false;
@@ -905,7 +829,8 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
   };
 
   const handleOverlayMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (tool === 'cursor' || tool === 'dot' || tool === 'arrow') return;
+    const placingPosition = isLongToolActive || tool === 'long_pos' || tool === 'short_pos';
+    if (!placingPosition && (tool === 'cursor' || tool === 'dot' || tool === 'arrow')) return;
     if (lockedAll) {
       showMsg('Drawings are locked');
       return;
@@ -913,40 +838,29 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     const pt = toChartPoint(e);
     if (!pt) return;
 
-    if (tool === 'long_pos' || tool === 'short_pos') {
+    if (placingPosition) {
       const tfSec = (TIMEFRAMES.find((t) => t.value === timeframe) ?? TIMEFRAMES[2]).seconds;
-      const bars = candlesDataRef.current;
-      const recent = bars.slice(-20);
-      const avgRange =
-        recent.length > 0
-          ? recent.reduce((sum, b) => sum + (b.high - b.low), 0) / recent.length
-          : Math.max(pt.price * 0.004, 0.01);
-      const risk = Math.max(avgRange * 1.5, pt.price * 0.002);
-      const reward = risk * 2;
-      const isLong = tool === 'long_pos';
-
-      commitDrawings([
-        ...drawingsRef.current,
-        {
-          id: `d_${Date.now()}`,
-          tool,
-          name: isLong ? 'Long Position' : 'Short Position',
-          points: [pt],
-          position: {
-            entryPrice: pt.price,
-            tpPrice: isLong ? pt.price + reward : pt.price - reward,
-            slPrice: isLong ? pt.price - risk : pt.price + risk,
-            startTime: pt.time,
-            endTime: (Number(pt.time) + tfSec * 18) as UTCTimestamp,
-          },
-          color: isLong ? '#089981' : '#f23645',
-          visible: true,
-          locked: false,
-        },
-      ]);
+      const isLong = isLongToolActive || tool === 'long_pos';
+      const entryTime = Number(pt.time);
+      const exitTime = entryTime + tfSec * 18;
+      const newPos: LongPosition = {
+        id: `pos_${Date.now()}`,
+        side: isLong ? 'long' : 'short',
+        entryTime,
+        exitTime,
+        entryPrice: pt.price,
+        targetPrice: isLong ? pt.price * 1.01 : pt.price * 0.99,
+        stopPrice: isLong ? pt.price * 0.995 : pt.price * 1.005,
+        profitColor: 'rgba(8, 153, 129, 0.22)',
+        stopColor: 'rgba(242, 54, 69, 0.22)',
+      };
+      setPositions((prev) => [...prev, newPos]);
+      setIsLongToolActive(false);
       if (!stayInDrawing) setTool('cursor');
       return;
     }
+
+    if (tool === 'cursor' || tool === 'dot' || tool === 'arrow') return;
 
     if (tool === 'brush') {
       isBrushingRef.current = true;
@@ -1073,6 +987,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
       showMsg('Drawings are locked');
       return;
     }
+    setPositions([]);
     commitDrawings([]);
     showMsg('Drawings cleared');
   };
@@ -1085,20 +1000,18 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     }`;
 
   const cursorClass =
-    tool === 'arrow'
-      ? 'cursor-default'
-      : tool !== 'cursor' && tool !== 'dot'
-        ? 'pointer-events-auto cursor-crosshair'
+    isLongToolActive || (tool !== 'cursor' && tool !== 'dot' && tool !== 'arrow')
+      ? 'pointer-events-auto cursor-crosshair'
+      : tool === 'arrow'
+        ? 'cursor-default'
         : 'pointer-events-none';
 
   return (
     <div className="flex h-full min-w-0 gap-[1px]">
-      {/* Left Drawing Toolbar (52px) */}
       <aside className="tv-surface relative flex w-[52px] shrink-0 flex-col items-center justify-between py-1.5 select-none">
         <div className="flex flex-col items-center gap-0.5">
-          {/* Cursor group */}
           <div className="relative flex items-center">
-            <button onClick={() => setTool('cursor')} className={toolBtnCls(tool === 'cursor' || tool === 'dot' || tool === 'arrow')} title="Crosshair / Cursor">
+            <button onClick={() => { setIsLongToolActive(false); setTool('cursor'); }} className={toolBtnCls(!isLongToolActive && (tool === 'cursor' || tool === 'dot' || tool === 'arrow'))} title="Crosshair / Cursor">
               <Crosshair className="h-[17px] w-[17px]" />
             </button>
             <button onClick={() => setFlyout(flyout === 'cursor' ? null : 'cursor')} className="absolute -right-1 bottom-0.5 text-[#787b86]">
@@ -1107,15 +1020,14 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
             {flyout === 'cursor' && (
               <div className="tv-surface absolute left-11 top-0 z-40 w-32 rounded border border-[#e0e3eb] p-1 text-xs shadow-lg dark:border-[#2a2e39]">
                 {(['cursor', 'dot', 'arrow'] as const).map((c) => (
-                  <button key={c} onClick={() => { setTool(c); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left capitalize hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">{c}</button>
+                  <button key={c} onClick={() => { setIsLongToolActive(false); setTool(c); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left capitalize hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">{c}</button>
                 ))}
               </div>
             )}
           </div>
 
-          {/* Trend-line group */}
           <div className="relative flex items-center">
-            <button onClick={() => setTool('trend')} className={toolBtnCls(tool === 'trend' || tool === 'ray' || tool === 'hline' || tool === 'vline')} title="Trend-line tools">
+            <button onClick={() => { setIsLongToolActive(false); setTool('trend'); }} className={toolBtnCls(tool === 'trend' || tool === 'ray' || tool === 'hline' || tool === 'vline')} title="Trend-line tools">
               <TrendingUp className="h-[17px] w-[17px]" />
             </button>
             <button onClick={() => setFlyout(flyout === 'trend' ? null : 'trend')} className="absolute -right-1 bottom-0.5 text-[#787b86]">
@@ -1123,25 +1035,24 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
             </button>
             {flyout === 'trend' && (
               <div className="tv-surface absolute left-11 top-0 z-40 w-36 rounded border border-[#e0e3eb] p-1 text-xs shadow-lg dark:border-[#2a2e39]">
-                <button onClick={() => { setTool('trend'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Trend line</button>
-                <button onClick={() => { setTool('ray'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Ray</button>
-                <button onClick={() => { setTool('hline'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Horizontal line</button>
-                <button onClick={() => { setTool('vline'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Vertical line</button>
+                <button onClick={() => { setIsLongToolActive(false); setTool('trend'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Trend line</button>
+                <button onClick={() => { setIsLongToolActive(false); setTool('ray'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Ray</button>
+                <button onClick={() => { setIsLongToolActive(false); setTool('hline'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Horizontal line</button>
+                <button onClick={() => { setIsLongToolActive(false); setTool('vline'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Vertical line</button>
               </div>
             )}
           </div>
 
-          <button onClick={() => setTool('fib')} className={toolBtnCls(tool === 'fib')} title="Fib retracement">
+          <button onClick={() => { setIsLongToolActive(false); setTool('fib'); }} className={toolBtnCls(tool === 'fib')} title="Fib retracement">
             <AlignJustify className="h-[17px] w-[17px]" />
           </button>
 
-          <button onClick={() => setTool('pattern')} className={toolBtnCls(tool === 'pattern')} title="Pattern (XABCD)">
+          <button onClick={() => { setIsLongToolActive(false); setTool('pattern'); }} className={toolBtnCls(tool === 'pattern')} title="Pattern (XABCD)">
             <GitFork className="h-[17px] w-[17px]" />
           </button>
 
-          {/* Forecasting (Long / Short Position) */}
           <div className="relative flex items-center">
-            <button onClick={() => setTool(tool === 'short_pos' ? 'short_pos' : 'long_pos')} className={toolBtnCls(tool === 'long_pos' || tool === 'short_pos')} title="Long / Short Position">
+            <button onClick={() => { setIsLongToolActive(tool !== 'short_pos'); setTool(tool === 'short_pos' ? 'short_pos' : 'long_pos'); }} className={toolBtnCls(isLongToolActive || tool === 'long_pos' || tool === 'short_pos')} title="Long / Short Position">
               {tool === 'short_pos' ? <ShortPositionIcon /> : <LongPositionIcon />}
             </button>
             <button onClick={() => setFlyout(flyout === 'forecast' ? null : 'forecast')} className="absolute -right-1 bottom-0.5 text-[#787b86]">
@@ -1149,19 +1060,18 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
             </button>
             {flyout === 'forecast' && (
               <div className="tv-surface absolute left-11 top-0 z-40 w-40 rounded border border-[#e0e3eb] p-1 text-xs shadow-lg dark:border-[#2a2e39]">
-                <button onClick={() => { setTool('long_pos'); setFlyout(null); }} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">
+                <button onClick={() => { setIsLongToolActive(true); setTool('long_pos'); setFlyout(null); }} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">
                   <LongPositionIcon /><span>Long position</span>
                 </button>
-                <button onClick={() => { setTool('short_pos'); setFlyout(null); }} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">
+                <button onClick={() => { setIsLongToolActive(false); setTool('short_pos'); setFlyout(null); }} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">
                   <ShortPositionIcon /><span>Short position</span>
                 </button>
               </div>
             )}
           </div>
 
-          {/* Shapes */}
           <div className="relative flex items-center">
-            <button onClick={() => setTool('box')} className={toolBtnCls(tool === 'box' || tool === 'circle' || tool === 'brush')} title="Shapes & Brush">
+            <button onClick={() => { setIsLongToolActive(false); setTool('box'); }} className={toolBtnCls(tool === 'box' || tool === 'circle' || tool === 'brush')} title="Shapes & Brush">
               <Brush className="h-[17px] w-[17px]" />
             </button>
             <button onClick={() => setFlyout(flyout === 'shape' ? null : 'shape')} className="absolute -right-1 bottom-0.5 text-[#787b86]">
@@ -1169,20 +1079,19 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
             </button>
             {flyout === 'shape' && (
               <div className="tv-surface absolute left-11 top-0 z-40 w-36 rounded border border-[#e0e3eb] p-1 text-xs shadow-lg dark:border-[#2a2e39]">
-                <button onClick={() => { setTool('box'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Rectangle</button>
-                <button onClick={() => { setTool('circle'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Circle</button>
-                <button onClick={() => { setTool('brush'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Brush</button>
+                <button onClick={() => { setIsLongToolActive(false); setTool('box'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Rectangle</button>
+                <button onClick={() => { setIsLongToolActive(false); setTool('circle'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Circle</button>
+                <button onClick={() => { setIsLongToolActive(false); setTool('brush'); setFlyout(null); }} className="block w-full rounded px-2 py-1 text-left hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">Brush</button>
               </div>
             )}
           </div>
 
-          <button onClick={() => setTool('text')} className={toolBtnCls(tool === 'text')} title="Text annotation">
+          <button onClick={() => { setIsLongToolActive(false); setTool('text'); }} className={toolBtnCls(tool === 'text')} title="Text annotation">
             <Type className="h-[17px] w-[17px]" />
           </button>
 
-          {/* Emoji */}
           <div className="relative flex items-center">
-            <button onClick={() => setTool('emoji')} className={toolBtnCls(tool === 'emoji')} title="Emoji marker">
+            <button onClick={() => { setIsLongToolActive(false); setTool('emoji'); }} className={toolBtnCls(tool === 'emoji')} title="Emoji marker">
               <Smile className="h-[17px] w-[17px]" />
             </button>
             <button onClick={() => setFlyout(flyout === 'emoji' ? null : 'emoji')} className="absolute -right-1 bottom-0.5 text-[#787b86]">
@@ -1191,7 +1100,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
             {flyout === 'emoji' && (
               <div className="tv-surface absolute left-11 top-0 z-40 flex gap-1 rounded border border-[#e0e3eb] p-1.5 shadow-lg dark:border-[#2a2e39]">
                 {EMOJI_CHOICES.map((em) => (
-                  <button key={em} onClick={() => { setSelectedEmoji(em); setTool('emoji'); setFlyout(null); }} className="rounded p-1 hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">
+                  <button key={em} onClick={() => { setSelectedEmoji(em); setIsLongToolActive(false); setTool('emoji'); setFlyout(null); }} className="rounded p-1 hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]">
                     {em}
                   </button>
                 ))}
@@ -1201,10 +1110,10 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
 
           <div className="my-1 h-px w-7 bg-[#e0e3eb] dark:bg-[#2a2e39]" />
 
-          <button onClick={() => setTool('measure')} className={toolBtnCls(tool === 'measure')} title="Measure">
+          <button onClick={() => { setIsLongToolActive(false); setTool('measure'); }} className={toolBtnCls(tool === 'measure')} title="Measure">
             <Ruler className="h-[17px] w-[17px]" />
           </button>
-          <button onClick={() => setTool('zoom')} className={toolBtnCls(tool === 'zoom')} title="Zoom in (drag box)">
+          <button onClick={() => { setIsLongToolActive(false); setTool('zoom'); }} className={toolBtnCls(tool === 'zoom')} title="Zoom in (drag box)">
             <ZoomIn className="h-[17px] w-[17px]" />
           </button>
 
@@ -1229,9 +1138,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         </button>
       </aside>
 
-      {/* Main Chart Canvas */}
       <main className="tv-surface relative min-w-0 flex-1 overflow-hidden">
-        {/* Top-Left Legend + BUY/SELL + Indicator Rows */}
         <div className="pointer-events-none absolute left-3 top-2.5 z-10 flex flex-col gap-1">
           {settings.showTitle && (
             <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold">
@@ -1311,7 +1218,6 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
             </div>
           )}
 
-          {/* Active Indicator Legend Rows */}
           {settings.showIndicatorTitles && indicators.length > 0 && (
             <div className="pointer-events-auto mt-0.5 flex flex-col gap-0.5 text-[11px]">
               {indicators.map((ind) => (
@@ -1333,19 +1239,53 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
           )}
         </div>
 
+        {/* Floating "L" (Long Position) & "S" (Short Position) buttons on left side of chart */}
+        <div className="absolute left-3 top-32 z-20 flex flex-col gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !isLongToolActive;
+              setIsLongToolActive(next);
+              setTool(next ? 'long_pos' : 'cursor');
+            }}
+            title="Long Position Tool"
+            className={`grid h-7 w-7 place-items-center rounded border text-xs font-bold shadow-sm transition ${
+              isLongToolActive
+                ? 'border-[#089981] bg-[#089981] text-white'
+                : 'border-[#e0e3eb] bg-white/95 text-[#131722] hover:bg-[#f0f3fa] dark:border-[#2a2e39] dark:bg-[#1e222d] dark:text-[#d1d4dc]'
+            }`}
+          >
+            L
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsLongToolActive(false);
+              setTool((prev) => (prev === 'short_pos' ? 'cursor' : 'short_pos'));
+            }}
+            title="Short Position Tool"
+            className={`grid h-7 w-7 place-items-center rounded border text-xs font-bold shadow-sm transition ${
+              tool === 'short_pos'
+                ? 'border-[#f23645] bg-[#f23645] text-white'
+                : 'border-[#e0e3eb] bg-white/95 text-[#131722] hover:bg-[#f0f3fa] dark:border-[#2a2e39] dark:bg-[#1e222d] dark:text-[#d1d4dc]'
+            }`}
+          >
+            S
+          </button>
+        </div>
+
         {/* Floating Favorite Drawing Tools Bar */}
         <div className="absolute right-20 top-10 z-20 hidden items-center gap-0.5 rounded-md border border-[#e0e3eb] bg-white/95 px-1.5 py-1 shadow-md sm:flex dark:border-[#2a2e39] dark:bg-[#1e222d]/95">
           <GripVertical className="mr-0.5 h-3.5 w-3.5 text-[#787b86]" />
-          <button onClick={() => setTool('trend')} title="Trend line" className={`rounded p-1 ${tool === 'trend' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><TrendingUp className="h-4 w-4" /></button>
-          <button onClick={() => setTool('short_pos')} title="Short position" className={`rounded p-1 ${tool === 'short_pos' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><ShortPositionIcon /></button>
-          <button onClick={() => setTool('box')} title="Rectangle" className={`rounded p-1 ${tool === 'box' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><Square className="h-4 w-4" /></button>
-          <button onClick={() => setTool('long_pos')} title="Long position" className={`rounded p-1 ${tool === 'long_pos' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><LongPositionIcon /></button>
-          <button onClick={() => setTool('fib')} title="Fib retracement" className={`rounded p-1 ${tool === 'fib' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><AlignJustify className="h-4 w-4" /></button>
+          <button onClick={() => { setIsLongToolActive(false); setTool('trend'); }} title="Trend line" className={`rounded p-1 ${tool === 'trend' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><TrendingUp className="h-4 w-4" /></button>
+          <button onClick={() => { setIsLongToolActive(false); setTool('short_pos'); }} title="Short position" className={`rounded p-1 ${tool === 'short_pos' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><ShortPositionIcon /></button>
+          <button onClick={() => { setIsLongToolActive(false); setTool('box'); }} title="Rectangle" className={`rounded p-1 ${tool === 'box' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><Square className="h-4 w-4" /></button>
+          <button onClick={() => { setIsLongToolActive(true); setTool('long_pos'); }} title="Long position" className={`rounded p-1 ${isLongToolActive || tool === 'long_pos' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><LongPositionIcon /></button>
+          <button onClick={() => { setIsLongToolActive(false); setTool('fib'); }} title="Fib retracement" className={`rounded p-1 ${tool === 'fib' ? 'bg-[#f0f3fa] text-[#2962ff] dark:bg-[#2a2e39]' : 'hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]'}`}><AlignJustify className="h-4 w-4" /></button>
         </div>
 
         <div ref={containerRef} className="h-full w-full" />
 
-        {/* Passive SVG layer (FVG zones & lines) */}
         <svg
           ref={svgRef}
           onMouseDown={handleOverlayMouseDown}
@@ -1354,107 +1294,16 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
           className={`absolute inset-0 z-10 h-full w-full ${cursorClass}`}
         />
 
-        {/* Interactive SVG layer for Long / Short Position handles */}
-        <svg className="pointer-events-none absolute inset-0 z-10 h-full w-full">
-          {!hideDrawings &&
-            posTick >= 0 &&
-            drawingsRef.current
-              .filter((d) => (d.tool === 'long_pos' || d.tool === 'short_pos') && d.visible && d.position)
-              .map((d) => {
-                const pos = d.position!;
-                const chart = chartRef.current;
-                const series = getMainSeries();
-                if (!chart || !series) return null;
-                const x1 = chart.timeScale().timeToCoordinate(pos.startTime);
-                const x2 = chart.timeScale().timeToCoordinate(pos.endTime);
-                const yEntry = series.priceToCoordinate(pos.entryPrice);
-                const yTp = series.priceToCoordinate(pos.tpPrice);
-                const ySl = series.priceToCoordinate(pos.slPrice);
-                if (x1 === null || yEntry === null || yTp === null || ySl === null) return null;
+        <LongPositionOverlay
+          chart={chartRef.current}
+          series={getMainSeries()}
+          positions={positions}
+          locked={lockedAll}
+          hidden={hideDrawings}
+          onChange={setPositions}
+          onDelete={(id) => setPositions((prev) => prev.filter((p) => p.id !== id))}
+        />
 
-                const left = x1;
-                const width = Math.max(80, (x2 ?? x1 + 140) - x1);
-                const risk = Math.abs(pos.entryPrice - pos.slPrice);
-                const reward = Math.abs(pos.tpPrice - pos.entryPrice);
-                const rr = risk > 0 ? (reward / risk).toFixed(2) : '0.00';
-                const tpPct = pos.entryPrice > 0 ? ((reward / pos.entryPrice) * 100).toFixed(2) : '0.00';
-                const slPct = pos.entryPrice > 0 ? ((risk / pos.entryPrice) * 100).toFixed(2) : '0.00';
-
-                const startDrag = (handle: 'tp' | 'sl' | 'width' | 'move') => (e: React.PointerEvent) => {
-                  e.stopPropagation();
-                  if (lockedAll || d.locked) {
-                    showMsg('Drawing is locked');
-                    return;
-                  }
-                  chart.applyOptions({ handleScroll: false, handleScale: false });
-                  dragStateRef.current = {
-                    id: d.id,
-                    handle,
-                    startY: e.clientY,
-                    origEntry: pos.entryPrice,
-                    origTp: pos.tpPrice,
-                    origSl: pos.slPrice,
-                  };
-                };
-
-                return (
-                  <g key={d.id} className="pointer-events-auto">
-                    <rect
-                      x={left}
-                      y={Math.min(yEntry, yTp)}
-                      width={width}
-                      height={Math.max(4, Math.abs(yTp - yEntry))}
-                      fill="rgba(8,153,129,0.22)"
-                      stroke="#089981"
-                      strokeWidth="1"
-                    />
-                    <rect
-                      x={left}
-                      y={Math.min(yEntry, ySl)}
-                      width={width}
-                      height={Math.max(4, Math.abs(ySl - yEntry))}
-                      fill="rgba(242,54,69,0.22)"
-                      stroke="#f23645"
-                      strokeWidth="1"
-                    />
-                    <line
-                      x1={left}
-                      y1={yEntry}
-                      x2={left + width}
-                      y2={yEntry}
-                      stroke="#787b86"
-                      strokeWidth="5"
-                      className="cursor-move opacity-70"
-                      onPointerDown={startDrag('move')}
-                    />
-                    <text x={left + 6} y={yTp + (yTp < yEntry ? 12 : -4)} fill="#089981" fontSize="10" fontWeight="700" className="pointer-events-none select-none">
-                      {`Target: ${pos.tpPrice.toFixed(2)} (+${tpPct}%)`}
-                    </text>
-                    <text x={left + 6} y={yEntry - 5} fill={dark ? '#d1d4dc' : '#131722'} fontSize="10" fontWeight="700" className="pointer-events-none select-none">
-                      {`${d.tool === 'long_pos' ? 'Long' : 'Short'} · R:R ${rr}`}
-                    </text>
-                    <text x={left + 6} y={ySl + (ySl > yEntry ? -4 : 12)} fill="#f23645" fontSize="10" fontWeight="700" className="pointer-events-none select-none">
-                      {`Stop: ${pos.slPrice.toFixed(2)} (-${slPct}%)`}
-                    </text>
-                    <circle cx={left + width / 2} cy={yTp} r="5" fill="#ffffff" stroke="#089981" strokeWidth="2" className="cursor-ns-resize" onPointerDown={startDrag('tp')} />
-                    <circle cx={left + width / 2} cy={ySl} r="5" fill="#ffffff" stroke="#f23645" strokeWidth="2" className="cursor-ns-resize" onPointerDown={startDrag('sl')} />
-                    <circle cx={left + width} cy={yEntry} r="5" fill="#ffffff" stroke="#2962ff" strokeWidth="2" className="cursor-ew-resize" onPointerDown={startDrag('width')} />
-                    <g
-                      className="cursor-pointer"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        commitDrawings(drawingsRef.current.filter((item) => item.id !== d.id));
-                      }}
-                    >
-                      <circle cx={left + width - 10} cy={yEntry - 10} r="7" fill="#131722" fillOpacity="0.75" />
-                      <text x={left + width - 13.5} y={yEntry - 6.5} fill="#ffffff" fontSize="10" fontWeight="700">×</text>
-                    </g>
-                  </g>
-                );
-              })}
-        </svg>
-
-        {/* Bar Replay Controls */}
         {replayActive && (
           <div className="tv-surface absolute bottom-12 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-[#e0e3eb] px-3 py-1.5 text-xs shadow-xl dark:border-[#2a2e39]">
             <span className="font-semibold text-[#2962ff]">Replay</span>
@@ -1481,7 +1330,6 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
           </div>
         )}
 
-        {/* Inline Text Annotation Prompt */}
         {textModalPos && (
           <div className="tv-surface absolute left-1/2 top-24 z-30 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-[#e0e3eb] p-2 shadow-xl dark:border-[#2a2e39]">
             <input
