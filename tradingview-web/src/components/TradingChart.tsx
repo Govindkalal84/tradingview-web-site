@@ -41,6 +41,7 @@ import type { RangePreset } from '@/components/BottomToolbar';
 import LongPositionOverlay from '@/components/LongPositionOverlay';
 import { fetchHistoricalCandles } from '@/services/historyApi';
 import {
+  aggregateTo1h,
   calcBollinger,
   calcEMA,
   calcRSI,
@@ -50,6 +51,7 @@ import {
   detectFairValueGaps,
   detectFakeBuySell,
   detectSupplyDemandZones,
+  getTimeframeBias,
   toHeikinAshi,
   type FvgZone,
   type SupplyDemandZone,
@@ -178,13 +180,18 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
 
   const fullCandlesRef = useRef<Candle[]>([]);
   const candlesDataRef = useRef<Candle[]>([]);
+  const candles1hRef = useRef<Candle[]>([]);
+  const candles5mRef = useRef<Candle[]>([]);
   const fvgZonesRef = useRef<FvgZone[]>([]);
   const sdZonesRef = useRef<SupplyDemandZone[]>([]);
+  const sdMarkersRef = useRef<SeriesMarker<Time>[]>([]);
   const actualMarkersRef = useRef<SeriesMarker<Time>[]>([]);
   const fakeMarkersRef = useRef<SeriesMarker<Time>[]>([]);
   const supertrendMarkersRef = useRef<SeriesMarker<Time>[]>([]);
   const indicatorsRef = useRef<ActiveIndicator[]>(indicators);
   indicatorsRef.current = indicators;
+  const timeframeRef = useRef<Timeframe>(timeframe);
+  timeframeRef.current = timeframe;
   const drawingsRef = useRef<ChartDrawing[]>([]);
   const undoStackRef = useRef<ChartDrawing[][]>([]);
   const redoStackRef = useRef<ChartDrawing[][]>([]);
@@ -210,6 +217,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
   const [latestRsi, setLatestRsi] = useState<number | null>(null);
   const [actualSummary, setActualSummary] = useState<string | null>(null);
   const [fakeSummary, setFakeSummary] = useState<string | null>(null);
+  const [sdSummary, setSdSummary] = useState<string | null>(null);
   const [countdown, setCountdown] = useState('--:--');
   const [toast, setToast] = useState('');
   const [replayIndex, setReplayIndex] = useState<number | null>(null);
@@ -269,6 +277,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     const merged: SeriesMarker<Time>[] = [];
     if (isVisible('actual_pressure')) merged.push(...actualMarkersRef.current);
     if (isVisible('fake_trap')) merged.push(...fakeMarkersRef.current);
+    if (isVisible('supply_demand')) merged.push(...sdMarkersRef.current);
     if (isVisible('supertrend')) merged.push(...supertrendMarkersRef.current);
     merged.sort((a, b) => Number(a.time) - Number(b.time));
 
@@ -315,21 +324,31 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         const y2 = activeSeries.priceToCoordinate(z.bottom);
         if (x1 === null || x2 === null || y1 === null || y2 === null) continue;
         const isBuy = z.kind === 'prev_buy';
-        const alpha = z.active ? 0.18 : 0.08;
+        const is1h = z.timeframeTag === '1H';
+        const alpha = z.active ? (is1h ? 0.2 : 0.14) : 0.06;
         const fill = isBuy ? `rgba(8,153,129,${alpha})` : `rgba(242,54,69,${alpha})`;
-        const stroke = isBuy ? 'rgba(8,153,129,0.75)' : 'rgba(242,54,69,0.75)';
+        const stroke = isBuy ? 'rgba(8,153,129,0.85)' : 'rgba(242,54,69,0.85)';
         const dash = z.active ? '' : 'stroke-dasharray="4,3"';
         const rx = Math.min(x1, x2);
         const ry = Math.min(y1, y2);
         const rw = Math.max(18, Math.abs(x2 - x1));
         const rh = Math.max(6, Math.abs(y2 - y1));
-        const label = isBuy ? 'PREV BUY' : 'PREV SELL';
-        const textCol = isBuy ? '#089981' : '#f23645';
+        const repeatTxt = z.repeatCount > 0 ? ` ×${z.repeatCount + 1}` : '';
+        const label = `${z.timeframeTag} ${isBuy ? 'PREV BUY' : 'PREV SELL'}${repeatTxt}`;
+        const textCol = isBuy ? '#059669' : '#dc2626';
         parts.push(
-          `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="${fill}" stroke="${stroke}" stroke-width="1" ${dash} />`
+          `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="${fill}" stroke="${stroke}" stroke-width="${is1h ? '1.3' : '0.9'}" ${dash} />`
         );
+        if (z.originBarTime !== null) {
+          const ox = chart.timeScale().timeToCoordinate(z.originBarTime);
+          if (ox !== null) {
+            parts.push(
+              `<rect x="${ox - 4}" y="${ry}" width="8" height="${rh}" fill="none" stroke="${textCol}" stroke-width="1.5" />`
+            );
+          }
+        }
         parts.push(
-          `<text x="${rx + 4}" y="${ry + Math.min(11, Math.max(9, rh - 2))}" fill="${textCol}" font-size="9" font-weight="700">${label}</text>`
+          `<text x="${rx + 5}" y="${ry + Math.min(11, Math.max(9, rh - 2))}" fill="${textCol}" font-size="9" font-weight="700">${label}</text>`
         );
       }
     }
@@ -522,7 +541,22 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     supertrendRef.current?.setData(st.line);
     supertrendMarkersRef.current = st.markers;
 
-    const actual = detectActualBuySell(bars);
+    const tf = timeframeRef.current;
+    const isSubHour = tf === '1m' || tf === '3m' || tf === '5m' || tf === '15m' || tf === '30m';
+    const bars1h =
+      tf === '1h'
+        ? bars
+        : candles1hRef.current.length
+          ? candles1hRef.current
+          : isSubHour
+            ? aggregateTo1h(bars)
+            : [];
+    const bars5m = tf === '5m' ? bars : candles5mRef.current;
+
+    const bias1h = getTimeframeBias(bars1h);
+    const bias5m = getTimeframeBias(bars5m);
+
+    const actual = detectActualBuySell(bars, bias1h, bias5m);
     actualMarkersRef.current = actual.markers;
     setActualSummary(actual.summary);
 
@@ -531,7 +565,10 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     setFakeSummary(fake.summary);
 
     fvgZonesRef.current = detectFairValueGaps(bars);
-    sdZonesRef.current = detectSupplyDemandZones(bars);
+    const sdRes = detectSupplyDemandZones(bars, bars1h, bars5m, tf);
+    sdZonesRef.current = sdRes.zones;
+    sdMarkersRef.current = sdRes.markers;
+    setSdSummary(sdRes.summary);
     syncMarkers(indicatorsRef.current);
   };
 
@@ -854,6 +891,8 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
   useEffect(() => {
     let unsub = () => {};
     let cancelled = false;
+    candles1hRef.current = [];
+    candles5mRef.current = [];
 
     fetchHistoricalCandles(symbolItem, timeframe).then(({ candles, source }) => {
       if (cancelled) return;
@@ -862,6 +901,33 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
       applyBarsToChart(candles);
       syncPriceLines(candles, settings);
       if (candles.length) chartRef.current?.timeScale().fitContent();
+
+      // Load 1H + 5M multi-timeframe candles in parallel for real crypto feeds
+      if (symbolItem.binanceSymbol) {
+        const mtfTasks: Promise<void>[] = [];
+        if (timeframe !== '1h') {
+          mtfTasks.push(
+            fetchHistoricalCandles(symbolItem, '1h').then((res1h) => {
+              if (!cancelled) candles1hRef.current = res1h.candles;
+            })
+          );
+        }
+        if (timeframe !== '5m') {
+          mtfTasks.push(
+            fetchHistoricalCandles(symbolItem, '5m').then((res5m) => {
+              if (!cancelled) candles5mRef.current = res5m.candles;
+            })
+          );
+        }
+        if (mtfTasks.length) {
+          Promise.all(mtfTasks).then(() => {
+            if (!cancelled && fullCandlesRef.current.length) {
+              updateIndicatorsData(fullCandlesRef.current);
+              redrawSvg();
+            }
+          });
+        }
+      }
 
       unsub = subscribeLiveCandle(symbolItem, timeframe, candles[candles.length - 1], (bar, label) => {
         if (cancelled) return;
@@ -1315,6 +1381,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
                     {ind.type === 'rsi' && latestRsi !== null && settings.showIndicatorValues ? ` · ${latestRsi}` : ''}
                     {ind.type === 'actual_pressure' && actualSummary && settings.showIndicatorValues ? ` · ${actualSummary}` : ''}
                     {ind.type === 'fake_trap' && fakeSummary && settings.showIndicatorValues ? ` · ${fakeSummary}` : ''}
+                    {ind.type === 'supply_demand' && sdSummary && settings.showIndicatorValues ? ` · ${sdSummary}` : ''}
                   </span>
                   <button onClick={() => onToggleIndicatorVisible?.(ind.id)} className="text-[#787b86] hover:text-[#131722] dark:hover:text-white">
                     {ind.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}

@@ -16,14 +16,20 @@ export interface FvgZone {
   bottom: number;
 }
 
+export type MtfBias = 'BUY' | 'SELL' | null;
+
 export interface SupplyDemandZone {
   id: string;
   kind: 'prev_buy' | 'prev_sell';
+  timeframeTag: '1H' | '5M' | 'CHART';
+  originTime: UTCTimestamp;
+  originBarTime: UTCTimestamp | null;
   startTime: UTCTimestamp;
   endTime: UTCTimestamp;
   top: number;
   bottom: number;
   active: boolean;
+  repeatCount: number;
 }
 
 export function toHeikinAshi(bars: Candle[]): Candle[] {
@@ -271,11 +277,51 @@ export function calcSupertrend(
   return { line, markers };
 }
 
+export function aggregateTo1h(bars: Candle[]): Candle[] {
+  if (!bars.length) return [];
+  const buckets = new Map<number, Candle>();
+  for (const b of bars) {
+    const hourTime = Math.floor(b.time / 3600) * 3600;
+    const prev = buckets.get(hourTime);
+    if (!prev) {
+      buckets.set(hourTime, { ...b, time: hourTime });
+    } else {
+      prev.high = Math.max(prev.high, b.high);
+      prev.low = Math.min(prev.low, b.low);
+      prev.close = b.close;
+      prev.volume += b.volume;
+    }
+  }
+  return Array.from(buckets.values()).sort((a, b) => a.time - b.time);
+}
+
+export function getTimeframeBias(bars: Candle[]): MtfBias {
+  if (bars.length < 15) return null;
+  const closed = bars.length > 2 ? bars.slice(0, -1) : bars;
+  const last = closed[closed.length - 1];
+  const ema20 = calcEmaValues(closed, 20);
+  const lastEma = ema20[ema20.length - 1];
+  const st = calcSupertrend(closed, 10, 3);
+  const lastSt = st.line.length ? st.line[st.line.length - 1] : null;
+  if (lastSt) {
+    const stBull = lastSt.color === '#089981';
+    if (stBull && last.close >= lastEma) return 'BUY';
+    if (!stBull && last.close <= lastEma) return 'SELL';
+    return stBull ? 'BUY' : 'SELL';
+  }
+  return last.close >= lastEma ? 'BUY' : 'SELL';
+}
+
 /**
  * Detects real institutional/high-conviction buying & selling on closed candles
- * using candle body dominance, close strength, EMA(20) trend alignment, and volume spike.
+ * using candle body dominance, close strength, EMA(20) trend alignment, and volume spike,
+ * annotated with 1H + 5M multi-timeframe alignment.
  */
-export function detectActualBuySell(bars: Candle[]): {
+export function detectActualBuySell(
+  bars: Candle[],
+  bias1h: MtfBias = null,
+  bias5m: MtfBias = null
+): {
   markers: SeriesMarker<Time>[];
   summary: string | null;
 } {
@@ -315,28 +361,38 @@ export function detectActualBuySell(bars: Candle[]): {
 
     if (isActualBuy) {
       lastSignalIdx = i;
-      lastLabel = 'REAL BUY';
+      const mtfMatch = bias1h === 'BUY' && bias5m === 'BUY';
+      const label = mtfMatch ? '1H+5M BUY' : 'REAL BUY';
+      lastLabel = label;
       markers.push({
         time: b.time as UTCTimestamp,
         position: 'belowBar',
         color: '#089981',
         shape: 'arrowUp',
-        text: 'REAL BUY',
+        text: label,
       });
     } else if (isActualSell) {
       lastSignalIdx = i;
-      lastLabel = 'REAL SELL';
+      const mtfMatch = bias1h === 'SELL' && bias5m === 'SELL';
+      const label = mtfMatch ? '1H+5M SELL' : 'REAL SELL';
+      lastLabel = label;
       markers.push({
         time: b.time as UTCTimestamp,
         position: 'aboveBar',
         color: '#f23645',
         shape: 'arrowDown',
-        text: 'REAL SELL',
+        text: label,
       });
     }
   }
 
-  return { markers, summary: lastLabel };
+  const biasParts: string[] = [];
+  if (bias1h) biasParts.push(`1H:${bias1h}`);
+  if (bias5m) biasParts.push(`5M:${bias5m}`);
+  const prefix = biasParts.length ? biasParts.join(' ') : '';
+  const summary = [prefix, lastLabel].filter(Boolean).join(' · ') || null;
+
+  return { markers, summary };
 }
 
 /**
@@ -414,88 +470,229 @@ export function detectFakeBuySell(bars: Candle[]): {
   return { markers, summary: lastLabel };
 }
 
-/**
- * Finds historical Demand (Previous Buying) and Supply (Previous Selling) zones
- * where strong impulsive moves originated from a base candle.
- */
-export function detectSupplyDemandZones(bars: Candle[]): SupplyDemandZone[] {
-  if (bars.length < 25) return [];
+function alignTimeToChart(targetTime: number, chartBars: Candle[]): UTCTimestamp | null {
+  if (!chartBars.length) return null;
+  const firstTime = chartBars[0].time;
+  const lastTime = chartBars[chartBars.length - 1].time;
+  if (targetTime < firstTime || targetTime > lastTime) return null;
+  for (const b of chartBars) {
+    if (b.time >= targetTime) return b.time as UTCTimestamp;
+  }
+  return lastTime as UTCTimestamp;
+}
 
-  const atr = calcATR(bars, 14);
-  const avgVol = calcAvgVolume(bars, 20);
-  const lastTime = bars[bars.length - 1].time as UTCTimestamp;
+function evaluateZoneReactions(
+  evalBars: Candle[],
+  kind: 'prev_buy' | 'prev_sell',
+  top: number,
+  bottom: number,
+  afterTime: number,
+  tfTag: '1H' | '5M' | 'CHART'
+): {
+  endTime: UTCTimestamp;
+  active: boolean;
+  repeatCount: number;
+  repeatMarkers: SeriesMarker<Time>[];
+} {
+  const lastTime = evalBars[evalBars.length - 1].time as UTCTimestamp;
+  const repeatMarkers: SeriesMarker<Time>[] = [];
+  let endTime = lastTime;
+  let active = true;
+  let leftZone = false;
+  let repeatCount = 0;
+  let lastTouchIdx = -10;
 
-  const buyZones: SupplyDemandZone[] = [];
-  const sellZones: SupplyDemandZone[] = [];
+  for (let k = 0; k < evalBars.length - 1; k++) {
+    const b = evalBars[k];
+    if (b.time <= afterTime) continue;
 
-  for (let i = 15; i < bars.length - 3; i++) {
-    const base = bars[i];
-    const c1 = bars[i + 1];
-    const c2 = bars[i + 2];
-    const localAtr = atr[i] || Math.max(base.high - base.low, 0.0001);
-
-    // Previous Buying Zone (Demand): explosive upward displacement from base
-    const bullImpulse = c2.close - base.high;
-    const bullVolStrong = c1.volume >= avgVol[i] * 1.05 || c2.volume >= avgVol[i] * 1.05;
-    if (c1.close > c1.open && c2.close > c2.open && bullImpulse > localAtr * 1.35 && bullVolStrong) {
-      const top = Math.max(base.open, base.close);
-      const bottom = base.low;
-      if (top > bottom) {
-        let endTime = lastTime;
-        let active = true;
-        for (let k = i + 3; k < bars.length - 1; k++) {
-          if (bars[k].close < bottom) {
-            endTime = bars[k].time as UTCTimestamp;
-            active = false;
-            break;
-          }
-        }
-        const overlaps = buyZones.some((z) => Math.abs(z.bottom - bottom) < localAtr * 0.6);
-        if (!overlaps) {
-          buyZones.push({
-            id: `sd_buy_${base.time}`,
-            kind: 'prev_buy',
-            startTime: base.time as UTCTimestamp,
-            endTime,
-            top,
-            bottom,
-            active,
+    if (kind === 'prev_buy') {
+      if (b.close < bottom) {
+        endTime = b.time as UTCTimestamp;
+        active = false;
+        break;
+      }
+      if (!leftZone && b.low > top) {
+        leftZone = true;
+        continue;
+      }
+      if (leftZone && b.low <= top && b.close >= bottom && k - lastTouchIdx >= 3) {
+        const range = b.high - b.low;
+        const lowerWick = Math.min(b.open, b.close) - b.low;
+        const defended = b.close > b.open || (range > 0 && lowerWick / range >= 0.4);
+        if (defended) {
+          repeatCount += 1;
+          lastTouchIdx = k;
+          leftZone = false;
+          repeatMarkers.push({
+            time: b.time as UTCTimestamp,
+            position: 'belowBar',
+            color: '#10b981',
+            shape: 'arrowUp',
+            text: `${tfTag} RPT BUY x${repeatCount}`,
           });
         }
       }
-    }
-
-    // Previous Selling Zone (Supply): explosive downward displacement from base
-    const bearImpulse = base.low - c2.close;
-    const bearVolStrong = c1.volume >= avgVol[i] * 1.05 || c2.volume >= avgVol[i] * 1.05;
-    if (c1.close < c1.open && c2.close < c2.open && bearImpulse > localAtr * 1.35 && bearVolStrong) {
-      const top = base.high;
-      const bottom = Math.min(base.open, base.close);
-      if (top > bottom) {
-        let endTime = lastTime;
-        let active = true;
-        for (let k = i + 3; k < bars.length - 1; k++) {
-          if (bars[k].close > top) {
-            endTime = bars[k].time as UTCTimestamp;
-            active = false;
-            break;
-          }
-        }
-        const overlaps = sellZones.some((z) => Math.abs(z.top - top) < localAtr * 0.6);
-        if (!overlaps) {
-          sellZones.push({
-            id: `sd_sell_${base.time}`,
-            kind: 'prev_sell',
-            startTime: base.time as UTCTimestamp,
-            endTime,
-            top,
-            bottom,
-            active,
+    } else {
+      if (b.close > top) {
+        endTime = b.time as UTCTimestamp;
+        active = false;
+        break;
+      }
+      if (!leftZone && b.high < bottom) {
+        leftZone = true;
+        continue;
+      }
+      if (leftZone && b.high >= bottom && b.close <= top && k - lastTouchIdx >= 3) {
+        const range = b.high - b.low;
+        const upperWick = b.high - Math.max(b.open, b.close);
+        const defended = b.close < b.open || (range > 0 && upperWick / range >= 0.4);
+        if (defended) {
+          repeatCount += 1;
+          lastTouchIdx = k;
+          leftZone = false;
+          repeatMarkers.push({
+            time: b.time as UTCTimestamp,
+            position: 'aboveBar',
+            color: '#ef4444',
+            shape: 'arrowDown',
+            text: `${tfTag} RPT SELL x${repeatCount}`,
           });
         }
       }
     }
   }
 
-  return [...buyZones.slice(-5), ...sellZones.slice(-5)];
+  return { endTime, active, repeatCount, repeatMarkers };
+}
+
+function scanOriginZones(
+  sourceBars: Candle[],
+  evalBars: Candle[],
+  timeframeTag: '1H' | '5M' | 'CHART'
+): { zones: SupplyDemandZone[]; markers: SeriesMarker<Time>[] } {
+  if (sourceBars.length < 25 || !evalBars.length) return { zones: [], markers: [] };
+
+  const atr = calcATR(sourceBars, 14);
+  const avgVol = calcAvgVolume(sourceBars, 20);
+  const chartStartTime = evalBars[0].time as UTCTimestamp;
+
+  const buyList: { zone: SupplyDemandZone; markers: SeriesMarker<Time>[] }[] = [];
+  const sellList: { zone: SupplyDemandZone; markers: SeriesMarker<Time>[] }[] = [];
+
+  for (let i = 15; i < sourceBars.length - 3; i++) {
+    const base = sourceBars[i];
+    const c1 = sourceBars[i + 1];
+    const c2 = sourceBars[i + 2];
+    const localAtr = atr[i] || Math.max(base.high - base.low, 0.0001);
+    const volStrong = c1.volume >= avgVol[i] * 1.05 || c2.volume >= avgVol[i] * 1.05;
+
+    const candidates: {
+      kind: 'prev_buy' | 'prev_sell';
+      matched: boolean;
+      top: number;
+      bottom: number;
+      list: { zone: SupplyDemandZone; markers: SeriesMarker<Time>[] }[];
+    }[] = [
+      {
+        kind: 'prev_buy',
+        matched: c1.close > c1.open && c2.close > c2.open && c2.close - base.high > localAtr * 1.35 && volStrong,
+        top: Math.max(base.open, base.close),
+        bottom: base.low,
+        list: buyList,
+      },
+      {
+        kind: 'prev_sell',
+        matched: c1.close < c1.open && c2.close < c2.open && base.low - c2.close > localAtr * 1.35 && volStrong,
+        top: base.high,
+        bottom: Math.min(base.open, base.close),
+        list: sellList,
+      },
+    ];
+
+    for (const cand of candidates) {
+      if (!cand.matched || cand.top <= cand.bottom) continue;
+      const overlaps = cand.list.some((item) =>
+        cand.kind === 'prev_buy'
+          ? Math.abs(item.zone.bottom - cand.bottom) < localAtr * 0.6
+          : Math.abs(item.zone.top - cand.top) < localAtr * 0.6
+      );
+      if (overlaps) continue;
+
+      const reaction = evaluateZoneReactions(evalBars, cand.kind, cand.top, cand.bottom, c2.time, timeframeTag);
+      if (reaction.endTime < chartStartTime) continue;
+
+      const originBarTime = alignTimeToChart(base.time, evalBars);
+      const startTime = (base.time < chartStartTime ? chartStartTime : base.time) as UTCTimestamp;
+      const markers: SeriesMarker<Time>[] = [...reaction.repeatMarkers];
+      if (originBarTime !== null) {
+        markers.push({
+          time: originBarTime,
+          position: cand.kind === 'prev_buy' ? 'belowBar' : 'aboveBar',
+          color: cand.kind === 'prev_buy' ? '#059669' : '#dc2626',
+          shape: 'circle',
+          text: `${timeframeTag} ${cand.kind === 'prev_buy' ? 'BUY ORIGIN' : 'SELL ORIGIN'}`,
+        });
+      }
+
+      cand.list.push({
+        zone: {
+          id: `sd_${timeframeTag}_${cand.kind}_${base.time}`,
+          kind: cand.kind,
+          timeframeTag,
+          originTime: base.time as UTCTimestamp,
+          originBarTime,
+          startTime,
+          endTime: reaction.endTime,
+          top: cand.top,
+          bottom: cand.bottom,
+          active: reaction.active,
+          repeatCount: reaction.repeatCount,
+        },
+        markers,
+      });
+    }
+  }
+
+  const kept = [...buyList.slice(-4), ...sellList.slice(-4)];
+  return {
+    zones: kept.map((k) => k.zone),
+    markers: kept.flatMap((k) => k.markers),
+  };
+}
+
+/**
+ * Finds Responsible Origin Candles and Repeating Buying/Selling Zones across 1H + 5M (or active timeframe).
+ */
+export function detectSupplyDemandZones(
+  chartBars: Candle[],
+  bars1h: Candle[] = [],
+  bars5m: Candle[] = [],
+  activeTimeframe = '5m'
+): {
+  zones: SupplyDemandZone[];
+  markers: SeriesMarker<Time>[];
+  summary: string | null;
+} {
+  if (chartBars.length < 25) return { zones: [], markers: [], summary: null };
+
+  const htfSource = activeTimeframe === '1h' ? chartBars : bars1h;
+  const htfRes = htfSource.length >= 25 ? scanOriginZones(htfSource, chartBars, '1H') : { zones: [], markers: [] };
+
+  const ltfTag: '5M' | 'CHART' = activeTimeframe === '5m' ? '5M' : 'CHART';
+  const ltfRes =
+    activeTimeframe !== '1h'
+      ? scanOriginZones(chartBars, chartBars, ltfTag)
+      : bars5m.length >= 25
+        ? scanOriginZones(bars5m, chartBars, '5M')
+        : { zones: [], markers: [] };
+
+  const zones = [...htfRes.zones.slice(-4), ...ltfRes.zones.slice(-4)];
+  const markers = [...htfRes.markers, ...ltfRes.markers].sort((a, b) => Number(a.time) - Number(b.time));
+
+  const activeCount = zones.filter((z) => z.active).length;
+  const totalRepeats = zones.reduce((acc, z) => acc + z.repeatCount, 0);
+  const summary = zones.length ? `1H+5M · ${activeCount} Active · ${totalRepeats} Repeats` : null;
+
+  return { zones, markers, summary };
 }

@@ -16,11 +16,11 @@ interface IndicatorCatalogItem {
 const CATALOG: IndicatorCatalogItem[] = [
   {
     type: 'actual_pressure',
-    name: 'Actual Buy / Sell Pressure',
-    params: 'Vol 1.3x, EMA 20',
+    name: 'Actual Buy / Sell Pressure (1H + 5M)',
+    params: '1H+5M, Vol 1.3x',
     category: 'Technicals',
     color: '#089981',
-    description: 'Marks REAL BUY & REAL SELL closed candles backed by strong body close and high volume',
+    description: 'Marks REAL BUY / REAL SELL & 1H+5M aligned candles backed by strong body close and high volume',
   },
   {
     type: 'fake_trap',
@@ -32,11 +32,11 @@ const CATALOG: IndicatorCatalogItem[] = [
   },
   {
     type: 'supply_demand',
-    name: 'Previous Buying & Selling Zones',
-    params: 'Supply / Demand',
+    name: 'Origin & Repeat Buy/Sell Zones (1H + 5M)',
+    params: '1H+5M Origin & Repeat',
     category: 'Community',
     color: '#ef4444',
-    description: 'Highlights historical Demand (Prev Buy) and Supply (Prev Sell) zones where strong moves started',
+    description: 'Highlights exact responsible Origin candles for previous buying/selling & marks Repeat Buy/Sell reactions (x2, x3)',
   },
   {
     type: 'supertrend',
