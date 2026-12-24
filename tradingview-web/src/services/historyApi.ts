@@ -1,3 +1,4 @@
+import type { OrderBlockZone } from '@/services/indicatorEngine';
 import type { Candle, SymbolItem, Timeframe, UdfHistoryResponse } from '@/types/market';
 import { TIMEFRAMES } from './symbolsCatalog';
 
@@ -100,4 +101,61 @@ function generateSyntheticHistory(basePrice: number, stepSec: number, count: num
     price = close;
   }
   return bars;
+}
+
+export interface BackendOrderBlocksResult {
+  source: string;
+  scannedCandles: number;
+  blocks: OrderBlockZone[];
+}
+
+interface RawBackendOrderBlock {
+  id: string;
+  kind: 'bull_ob' | 'bear_ob';
+  timeframeTag: '1H' | '5M' | 'CHART';
+  originTime: number;
+  startTime: number;
+  endTime: number;
+  top: number;
+  mid: number;
+  bottom: number;
+  status: 'fresh' | 'tested' | 'broken';
+  retestCount: number;
+  bosConfirmed: boolean;
+}
+
+export async function fetchBackendOrderBlocks(
+  item: SymbolItem,
+  tf: Timeframe
+): Promise<BackendOrderBlocksResult | null> {
+  const canTryGatewayRest =
+    typeof window === 'undefined' ||
+    !(window.location.protocol === 'https:' && GATEWAY_REST.startsWith('http://'));
+  if (!canTryGatewayRest) return null;
+
+  const tfMeta = TIMEFRAMES.find((t) => t.value === tf) ?? TIMEFRAMES[2];
+  try {
+    const url = `${GATEWAY_REST}/order-blocks?symbol=${item.symbol}&resolution=${tfMeta.udf}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(2000) });
+    if (!res.ok) return null;
+    const json: {
+      source?: string;
+      scannedCandles?: number;
+      blocks?: RawBackendOrderBlock[];
+    } = await res.json();
+    if (!json.blocks || json.blocks.length === 0) return null;
+    return {
+      source: json.source ?? 'PostgreSQL',
+      scannedCandles: json.scannedCandles ?? 0,
+      blocks: json.blocks.map((b) => ({
+        ...b,
+        originTime: b.originTime as OrderBlockZone['originTime'],
+        originBarTime: null,
+        startTime: b.startTime as OrderBlockZone['startTime'],
+        endTime: b.endTime as OrderBlockZone['endTime'],
+      })),
+    };
+  } catch {
+    return null;
+  }
 }

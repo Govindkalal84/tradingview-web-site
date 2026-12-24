@@ -892,3 +892,53 @@ export function detectOrderBlocks(
 
   return { blocks, markers, summary };
 }
+
+/**
+ * Maps deep backend-scanned Order Blocks onto currently visible chart bar coordinates.
+ */
+export function alignBackendOrderBlocks(
+  backendBlocks: OrderBlockZone[],
+  chartBars: Candle[],
+  sourceLabel: string
+): {
+  blocks: OrderBlockZone[];
+  markers: SeriesMarker<Time>[];
+  summary: string | null;
+} {
+  if (!backendBlocks.length || !chartBars.length) {
+    return { blocks: [], markers: [], summary: null };
+  }
+  const chartStart = chartBars[0].time as UTCTimestamp;
+  const chartEnd = chartBars[chartBars.length - 1].time as UTCTimestamp;
+  const blocks: OrderBlockZone[] = [];
+  const markers: SeriesMarker<Time>[] = [];
+
+  for (const ob of backendBlocks) {
+    if (ob.endTime < chartStart) continue;
+    const originBarTime = alignTimeToChart(ob.originTime, chartBars);
+    const startTime = (ob.startTime < chartStart ? chartStart : ob.startTime) as UTCTimestamp;
+    const endTime = (ob.endTime > chartEnd ? chartEnd : ob.endTime) as UTCTimestamp;
+    blocks.push({
+      ...ob,
+      originBarTime,
+      startTime,
+      endTime,
+    });
+    if (originBarTime !== null) {
+      markers.push({
+        time: originBarTime,
+        position: ob.kind === 'bull_ob' ? 'belowBar' : 'aboveBar',
+        color: ob.kind === 'bull_ob' ? '#089981' : '#f23645',
+        shape: 'square',
+        text: `${ob.timeframeTag} ${ob.kind === 'bull_ob' ? '+OB' : '-OB'}`,
+      });
+    }
+  }
+
+  markers.sort((a, b) => Number(a.time) - Number(b.time));
+  const freshCount = blocks.filter((b) => b.status === 'fresh').length;
+  const testedCount = blocks.filter((b) => b.status === 'tested').length;
+  const tag = sourceLabel.includes('PostgreSQL') ? 'DB' : 'API';
+  const summary = blocks.length ? `${tag} · ${freshCount} Fresh · ${testedCount} Tested` : null;
+  return { blocks, markers, summary };
+}

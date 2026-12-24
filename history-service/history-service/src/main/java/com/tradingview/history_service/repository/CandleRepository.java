@@ -25,4 +25,6 @@ public interface CandleRepository extends JpaRepository<Candle, Long> {
             @Param("from") Long from,
             @Param("to") Long to
     );
+
+    List<Candle> findBySymbolAndResolutionOrderByTimeAsc(String symbol, String resolution);
 }

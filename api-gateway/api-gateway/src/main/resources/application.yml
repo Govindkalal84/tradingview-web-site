@@ -14,7 +14,7 @@ spring:
             - id: history-service
               uri: lb://history-service
               predicates:
-                - Path=/api/v1/config,/api/v1/time,/api/v1/symbols,/api/v1/history
+                - Path=/api/v1/config,/api/v1/time,/api/v1/symbols,/api/v1/history,/api/v1/order-blocks
 
             # 2. Route live WebSocket stream -> market-streaming-service (8083)
             - id: market-streaming-ws

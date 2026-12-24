@@ -39,9 +39,10 @@ import {
 } from 'lucide-react';
 import type { RangePreset } from '@/components/BottomToolbar';
 import LongPositionOverlay from '@/components/LongPositionOverlay';
-import { fetchHistoricalCandles } from '@/services/historyApi';
+import { fetchBackendOrderBlocks, fetchHistoricalCandles } from '@/services/historyApi';
 import {
   aggregateTo1h,
+  alignBackendOrderBlocks,
   calcBollinger,
   calcEMA,
   calcRSI,
@@ -189,6 +190,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
   const sdMarkersRef = useRef<SeriesMarker<Time>[]>([]);
   const orderBlocksRef = useRef<OrderBlockZone[]>([]);
   const obMarkersRef = useRef<SeriesMarker<Time>[]>([]);
+  const backendOrderBlocksRef = useRef<{ blocks: OrderBlockZone[]; source: string } | null>(null);
   const actualMarkersRef = useRef<SeriesMarker<Time>[]>([]);
   const fakeMarkersRef = useRef<SeriesMarker<Time>[]>([]);
   const supertrendMarkersRef = useRef<SeriesMarker<Time>[]>([]);
@@ -627,7 +629,10 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     sdMarkersRef.current = sdRes.markers;
     setSdSummary(sdRes.summary);
 
-    const obRes = detectOrderBlocks(bars, bars1h, bars5m, tf);
+    const obRes =
+      backendOrderBlocksRef.current && !replayActive
+        ? alignBackendOrderBlocks(backendOrderBlocksRef.current.blocks, bars, backendOrderBlocksRef.current.source)
+        : detectOrderBlocks(bars, bars1h, bars5m, tf);
     orderBlocksRef.current = obRes.blocks;
     obMarkersRef.current = obRes.markers;
     setObSummary(obRes.summary);
@@ -956,6 +961,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     let cancelled = false;
     candles1hRef.current = [];
     candles5mRef.current = [];
+    backendOrderBlocksRef.current = null;
 
     fetchHistoricalCandles(symbolItem, timeframe).then(({ candles, source }) => {
       if (cancelled) return;
@@ -964,6 +970,15 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
       applyBarsToChart(candles);
       syncPriceLines(candles, settings);
       if (candles.length) chartRef.current?.timeScale().fitContent();
+
+      fetchBackendOrderBlocks(symbolItem, timeframe).then((beRes) => {
+        if (cancelled || !beRes) return;
+        backendOrderBlocksRef.current = { blocks: beRes.blocks, source: beRes.source };
+        if (fullCandlesRef.current.length) {
+          updateIndicatorsData(fullCandlesRef.current);
+          redrawSvg();
+        }
+      });
 
       // Load 1H + 5M multi-timeframe candles in parallel for real crypto feeds
       if (symbolItem.binanceSymbol) {
