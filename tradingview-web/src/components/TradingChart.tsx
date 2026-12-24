@@ -29,6 +29,7 @@ import {
   Play,
   Ruler,
   SkipForward,
+  SlidersHorizontal,
   Smile,
   Square,
   Trash2,
@@ -38,6 +39,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import type { RangePreset } from '@/components/BottomToolbar';
+import ColorPickerPopover from '@/components/ColorPickerPopover';
 import LongPositionOverlay from '@/components/LongPositionOverlay';
 import { fetchBackendOrderBlocks, fetchHistoricalCandles } from '@/services/historyApi';
 import {
@@ -103,6 +105,7 @@ interface TradingChartProps {
   onPriceUpdate?: (price: number) => void;
   onQuickOrder?: (side: 'BUY' | 'SELL', price: number) => void;
   onToggleIndicatorVisible?: (id: string) => void;
+  onUpdateIndicator?: (id: string, patch: Partial<ActiveIndicator>) => void;
   onDeleteIndicator?: (id: string) => void;
   onDrawingsChange?: (drawings: ChartDrawing[]) => void;
   onHistoryChange?: (canUndo: boolean, canRedo: boolean) => void;
@@ -134,6 +137,45 @@ function ShortPositionIcon() {
   );
 }
 
+function parseColorRgba(color: string | undefined, fallbackRgb: [number, number, number], fallbackAlpha: number) {
+  const c = (color ?? '').trim();
+  const rgba = c.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/i);
+  if (rgba) {
+    return {
+      r: Math.min(255, Number(rgba[1])),
+      g: Math.min(255, Number(rgba[2])),
+      b: Math.min(255, Number(rgba[3])),
+      a: rgba[4] !== undefined ? Math.min(1, Math.max(0, Number(rgba[4]))) : 1,
+    };
+  }
+  if (/^#[0-9a-f]{6}$/i.test(c)) {
+    return {
+      r: parseInt(c.slice(1, 3), 16),
+      g: parseInt(c.slice(3, 5), 16),
+      b: parseInt(c.slice(5, 7), 16),
+      a: fallbackAlpha,
+    };
+  }
+  return { r: fallbackRgb[0], g: fallbackRgb[1], b: fallbackRgb[2], a: fallbackAlpha };
+}
+
+function deriveZoneColors(color: string | undefined, fallbackRgb: [number, number, number], fallbackAlpha = 0.12) {
+  const { r, g, b, a } = parseColorRgba(color, fallbackRgb, fallbackAlpha);
+  return {
+    fill: (mult = 1) => `rgba(${r}, ${g}, ${b}, ${Math.min(0.9, Math.max(0.02, a * mult)).toFixed(3)})`,
+    stroke: `rgba(${r}, ${g}, ${b}, ${Math.min(0.8, Math.max(0.25, a * 3.2)).toFixed(2)})`,
+    text: `rgba(${r}, ${g}, ${b}, ${Math.min(0.92, Math.max(0.55, a * 4.5)).toFixed(2)})`,
+  };
+}
+
+function setColorOpacity(color: string, opacityPct: number): string {
+  const { r, g, b } = parseColorRgba(color, [16, 185, 129], 0.12);
+  const a = Number((Math.min(100, Math.max(0, opacityPct)) / 100).toFixed(2));
+  return a === 1
+    ? `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`
+    : `rgba(${r}, ${g}, ${b}, ${a})`;
+}
+
 const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function TradingChart(
   {
     symbolItem,
@@ -151,6 +193,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     onPriceUpdate,
     onQuickOrder,
     onToggleIndicatorVisible,
+    onUpdateIndicator,
     onDeleteIndicator,
     onDrawingsChange,
     onHistoryChange,
@@ -225,6 +268,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
   const [fakeSummary, setFakeSummary] = useState<string | null>(null);
   const [sdSummary, setSdSummary] = useState<string | null>(null);
   const [obSummary, setObSummary] = useState<string | null>(null);
+  const [editingIndId, setEditingIndId] = useState<string | null>(null);
   const [countdown, setCountdown] = useState('--:--');
   const [toast, setToast] = useState('');
   const [replayIndex, setReplayIndex] = useState<number | null>(null);
@@ -278,15 +322,25 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
 
   const syncMarkers = (currentIndicators: ActiveIndicator[]) => {
     const activeSeries = getMainSeries();
-    const isVisible = (t: ActiveIndicator['type']) =>
-      currentIndicators.some((i) => i.type === t && i.visible);
+    const findInd = (t: ActiveIndicator['type']) => currentIndicators.find((i) => i.type === t && i.visible);
+    const recolor = (list: SeriesMarker<Time>[], ind: ActiveIndicator | undefined) => {
+      if (!ind) return [];
+      return list.map((m) => {
+        const isBull = m.position === 'belowBar';
+        const custom = isBull ? ind.bullColor : ind.bearColor;
+        if (!custom) return m;
+        const { r, g, b } = parseColorRgba(custom, isBull ? [8, 153, 129] : [242, 54, 69], 1);
+        return { ...m, color: `rgb(${r}, ${g}, ${b})` };
+      });
+    };
 
-    const merged: SeriesMarker<Time>[] = [];
-    if (isVisible('actual_pressure')) merged.push(...actualMarkersRef.current);
-    if (isVisible('fake_trap')) merged.push(...fakeMarkersRef.current);
-    if (isVisible('supply_demand')) merged.push(...sdMarkersRef.current);
-    if (isVisible('order_blocks')) merged.push(...obMarkersRef.current);
-    if (isVisible('supertrend')) merged.push(...supertrendMarkersRef.current);
+    const merged: SeriesMarker<Time>[] = [
+      ...recolor(actualMarkersRef.current, findInd('actual_pressure')),
+      ...recolor(fakeMarkersRef.current, findInd('fake_trap')),
+      ...recolor(sdMarkersRef.current, findInd('supply_demand')),
+      ...recolor(obMarkersRef.current, findInd('order_blocks')),
+      ...recolor(supertrendMarkersRef.current, findInd('supertrend')),
+    ];
     merged.sort((a, b) => Number(a.time) - Number(b.time));
 
     candleRef.current?.setMarkers(activeSeries === candleRef.current ? merged : []);
@@ -311,26 +365,29 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
 
     const fvgInd = indicatorsRef.current.find((i) => i.type === 'fvg');
     if (fvgInd && fvgInd.visible) {
+      const bullFvg = deriveZoneColors(fvgInd.bullColor, [8, 153, 129], 0.12);
+      const bearFvg = deriveZoneColors(fvgInd.bearColor, [242, 54, 69], 0.12);
       for (const z of fvgZonesRef.current) {
         const x1 = chart.timeScale().timeToCoordinate(z.startTime);
         const x2 = chart.timeScale().timeToCoordinate(z.endTime);
         const y1 = activeSeries.priceToCoordinate(z.top);
         const y2 = activeSeries.priceToCoordinate(z.bottom);
         if (x1 === null || x2 === null || y1 === null || y2 === null) continue;
-        const fill = z.direction === 'bullish' ? 'rgba(8,153,129,0.16)' : 'rgba(242,54,69,0.16)';
-        const stroke = z.direction === 'bullish' ? 'rgba(8,153,129,0.5)' : 'rgba(242,54,69,0.5)';
-        const rx = Math.min(x1, x2);
+        const pal = z.direction === 'bullish' ? bullFvg : bearFvg;
+        const rx = leftOffset + Math.min(x1, x2);
         const ry = Math.min(y1, y2);
         const rw = Math.max(4, Math.abs(x2 - x1));
         const rh = Math.max(2, Math.abs(y2 - y1));
         parts.push(
-          `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="${fill}" stroke="${stroke}" stroke-width="0.8" />`
+          `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="${pal.fill(1)}" stroke="${pal.stroke}" stroke-width="0.7" />`
         );
       }
     }
 
     const sdInd = indicatorsRef.current.find((i) => i.type === 'supply_demand');
     if (sdInd && sdInd.visible) {
+      const bullSd = deriveZoneColors(sdInd.bullColor, [8, 153, 129], 0.12);
+      const bearSd = deriveZoneColors(sdInd.bearColor, [242, 54, 69], 0.12);
       for (const z of sdZonesRef.current) {
         const x1 = chart.timeScale().timeToCoordinate(z.startTime);
         const x2 = chart.timeScale().timeToCoordinate(z.endTime);
@@ -339,9 +396,9 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         if (x1 === null || x2 === null || y1 === null || y2 === null) continue;
         const isBuy = z.kind === 'prev_buy';
         const is1h = z.timeframeTag === '1H';
-        const alpha = z.active ? (is1h ? 0.2 : 0.14) : 0.06;
-        const fill = isBuy ? `rgba(8,153,129,${alpha})` : `rgba(242,54,69,${alpha})`;
-        const stroke = isBuy ? 'rgba(8,153,129,0.85)' : 'rgba(242,54,69,0.85)';
+        const pal = isBuy ? bullSd : bearSd;
+        const fill = pal.fill(z.active ? (is1h ? 1.15 : 0.85) : 0.35);
+        const stroke = pal.stroke;
         const dash = z.active ? '' : 'stroke-dasharray="4,3"';
         const rx = leftOffset + Math.min(x1, x2);
         const ry = Math.min(y1, y2);
@@ -349,15 +406,15 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         const rh = Math.max(6, Math.abs(y2 - y1));
         const repeatTxt = z.repeatCount > 0 ? ` ×${z.repeatCount + 1}` : '';
         const label = `${z.timeframeTag} ${isBuy ? 'PREV BUY' : 'PREV SELL'}${repeatTxt}`;
-        const textCol = isBuy ? '#059669' : '#dc2626';
+        const textCol = pal.text;
         parts.push(
-          `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="${fill}" stroke="${stroke}" stroke-width="${is1h ? '1.3' : '0.9'}" ${dash} />`
+          `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="${fill}" stroke="${stroke}" stroke-width="${is1h ? '1.1' : '0.8'}" ${dash} />`
         );
         if (z.originBarTime !== null) {
           const ox = chart.timeScale().timeToCoordinate(z.originBarTime);
           if (ox !== null) {
             parts.push(
-              `<rect x="${leftOffset + ox - 4}" y="${ry}" width="8" height="${rh}" fill="none" stroke="${textCol}" stroke-width="1.5" />`
+              `<rect x="${leftOffset + ox - 4}" y="${ry}" width="8" height="${rh}" fill="none" stroke="${stroke}" stroke-width="1.2" />`
             );
           }
         }
@@ -365,13 +422,15 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         const labelX = rw >= 72 ? visRight - 6 : Math.max(leftOffset + 4, rx + 4);
         const anchor = rw >= 72 ? 'end' : 'start';
         parts.push(
-          `<text x="${labelX}" y="${ry + Math.min(11, Math.max(9, rh - 2))}" fill="${textCol}" font-size="9" font-weight="700" text-anchor="${anchor}">${label}</text>`
+          `<text x="${labelX}" y="${ry + Math.min(11, Math.max(9, rh - 2))}" fill="${textCol}" font-size="9" font-weight="600" text-anchor="${anchor}">${label}</text>`
         );
       }
     }
 
     const obInd = indicatorsRef.current.find((i) => i.type === 'order_blocks');
     if (obInd && obInd.visible) {
+      const bullOb = deriveZoneColors(obInd.bullColor, [16, 185, 129], 0.12);
+      const bearOb = deriveZoneColors(obInd.bearColor, [239, 68, 68], 0.12);
       for (const ob of orderBlocksRef.current) {
         const x1 = chart.timeScale().timeToCoordinate(ob.startTime);
         const x2 = chart.timeScale().timeToCoordinate(ob.endTime);
@@ -382,9 +441,9 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         const isBull = ob.kind === 'bull_ob';
         const isBroken = ob.status === 'broken';
         const is1h = ob.timeframeTag === '1H';
-        const alpha = isBroken ? 0.05 : ob.status === 'fresh' ? 0.22 : 0.15;
-        const fill = isBull ? `rgba(16,185,129,${alpha})` : `rgba(239,68,68,${alpha})`;
-        const stroke = isBull ? 'rgba(16,185,129,0.9)' : 'rgba(239,68,68,0.9)';
+        const pal = isBull ? bullOb : bearOb;
+        const fill = pal.fill(isBroken ? 0.35 : ob.status === 'fresh' ? 1 : 0.72);
+        const stroke = pal.stroke;
         const dash = isBroken ? 'stroke-dasharray="3,3"' : '';
         const rx = leftOffset + Math.min(x1, x2);
         const ry = Math.min(y1, y2);
@@ -397,21 +456,21 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
               ? `TESTED ×${ob.retestCount}`
               : 'BROKEN';
         const label = `${ob.timeframeTag} ${isBull ? '+OB' : '-OB'} ${statusTxt}`;
-        const textCol = isBull ? '#059669' : '#dc2626';
+        const textCol = pal.text;
 
         parts.push(
-          `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="${fill}" stroke="${stroke}" stroke-width="${is1h ? '1.5' : '1'}" ${dash} />`
+          `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="${fill}" stroke="${stroke}" stroke-width="${is1h ? '1.1' : '0.8'}" ${dash} />`
         );
         if (yMid !== null && !isBroken) {
           parts.push(
-            `<line x1="${rx}" y1="${yMid}" x2="${rx + rw}" y2="${yMid}" stroke="${stroke}" stroke-width="1" stroke-dasharray="4,3" />`
+            `<line x1="${rx}" y1="${yMid}" x2="${rx + rw}" y2="${yMid}" stroke="${stroke}" stroke-width="0.9" stroke-dasharray="4,3" />`
           );
         }
         if (ob.originBarTime !== null) {
           const ox = chart.timeScale().timeToCoordinate(ob.originBarTime);
           if (ox !== null) {
             parts.push(
-              `<rect x="${leftOffset + ox - 4}" y="${ry}" width="8" height="${rh}" fill="none" stroke="${textCol}" stroke-width="1.6" />`
+              `<rect x="${leftOffset + ox - 4}" y="${ry}" width="8" height="${rh}" fill="none" stroke="${stroke}" stroke-width="1.2" />`
             );
           }
         }
@@ -419,7 +478,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         const labelX = rw >= 72 ? visRight - 6 : Math.max(leftOffset + 4, rx + 4);
         const anchor = rw >= 72 ? 'end' : 'start';
         parts.push(
-          `<text x="${labelX}" y="${ry + Math.min(11, Math.max(9, rh - 2))}" fill="${textCol}" font-size="9" font-weight="700" text-anchor="${anchor}">${label}</text>`
+          `<text x="${labelX}" y="${ry + Math.min(11, Math.max(9, rh - 2))}" fill="${textCol}" font-size="9" font-weight="600" text-anchor="${anchor}">${label}</text>`
         );
       }
     }
@@ -899,15 +958,26 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     areaRef.current?.applyOptions({ visible: chartType === 'area' });
 
     const show = (t: ActiveIndicator['type']) => indicators.some((i) => i.type === t && i.visible);
+    const findInd = (t: ActiveIndicator['type']) => indicators.find((i) => i.type === t);
     const labelVis = settings.indicatorsLabel !== 'Hidden';
     volRef.current?.applyOptions({ visible: settings.showVolume && show('volume') });
-    ema20Ref.current?.applyOptions({ visible: show('ema20'), lastValueVisible: labelVis });
-    ema50Ref.current?.applyOptions({ visible: show('ema50'), lastValueVisible: labelVis });
-    sma20Ref.current?.applyOptions({ visible: show('sma20'), lastValueVisible: labelVis });
+    ema20Ref.current?.applyOptions({ visible: show('ema20'), lastValueVisible: labelVis, color: findInd('ema20')?.color ?? '#2962ff' });
+    ema50Ref.current?.applyOptions({ visible: show('ema50'), lastValueVisible: labelVis, color: findInd('ema50')?.color ?? '#ff9800' });
+    sma20Ref.current?.applyOptions({ visible: show('sma20'), lastValueVisible: labelVis, color: findInd('sma20')?.color ?? '#9c27b0' });
     const bbVis = show('bb');
-    bbUpperRef.current?.applyOptions({ visible: bbVis, lastValueVisible: false });
+    const bbColor = findInd('bb')?.color ?? '#00bcd4';
+    bbUpperRef.current?.applyOptions({ visible: bbVis, lastValueVisible: false, color: bbColor });
     bbBasisRef.current?.applyOptions({ visible: bbVis, lastValueVisible: false });
-    bbLowerRef.current?.applyOptions({ visible: bbVis, lastValueVisible: false });
+    bbLowerRef.current?.applyOptions({ visible: bbVis, lastValueVisible: false, color: bbColor });
+  const stInd = indicators.find((i) => i.type === 'supertrend');
+    if (stInd && candlesDataRef.current.length) {
+      const st = calcSupertrend(candlesDataRef.current, 10, 3);
+      const bullC = stInd.bullColor ?? '#089981';
+      const bearC = stInd.bearColor ?? '#f23645';
+      supertrendRef.current?.setData(
+        st.line.map((pt) => ({ ...pt, color: pt.color === '#089981' ? bullC : bearC }))
+      );
+    }
     supertrendRef.current?.applyOptions({ visible: show('supertrend'), lastValueVisible: labelVis });
 
     syncMarkers(indicators);
@@ -1510,25 +1580,118 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
 
           {settings.showIndicatorTitles && indicators.length > 0 && (
             <div className="pointer-events-auto mt-0.5 flex flex-col gap-0.5 text-[11px]">
-              {indicators.map((ind) => (
-                <div key={ind.id} className="inline-flex w-fit max-w-[360px] items-center gap-1.5 rounded bg-white/80 px-1.5 py-0.5 text-[#131722] dark:bg-[#131722]/80 dark:text-[#d1d4dc]">
-                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: ind.color }} />
-                  <span className={`truncate ${!ind.visible ? 'opacity-45 line-through' : ''}`}>
-                    {ind.name} {settings.showIndicatorInputs ? `(${ind.params})` : ''}
-                    {ind.type === 'rsi' && latestRsi !== null && settings.showIndicatorValues ? ` · ${latestRsi}` : ''}
-                    {ind.type === 'actual_pressure' && actualSummary && settings.showIndicatorValues ? ` · ${actualSummary}` : ''}
-                    {ind.type === 'fake_trap' && fakeSummary && settings.showIndicatorValues ? ` · ${fakeSummary}` : ''}
-                    {ind.type === 'supply_demand' && sdSummary && settings.showIndicatorValues ? ` · ${sdSummary}` : ''}
-                    {ind.type === 'order_blocks' && obSummary && settings.showIndicatorValues ? ` · ${obSummary}` : ''}
-                  </span>
-                  <button onClick={() => onToggleIndicatorVisible?.(ind.id)} className="shrink-0 text-[#787b86] hover:text-[#131722] dark:hover:text-white">
-                    {ind.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-                  </button>
-                  <button onClick={() => onDeleteIndicator?.(ind.id)} className="shrink-0 text-[#787b86] hover:text-[#f23645]">
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
+              {indicators.map((ind) => {
+                const isDual =
+                  ind.type === 'order_blocks' ||
+                  ind.type === 'supply_demand' ||
+                  ind.type === 'fvg' ||
+                  ind.type === 'actual_pressure' ||
+                  ind.type === 'fake_trap' ||
+                  ind.type === 'supertrend';
+                const isZone = ind.type === 'order_blocks' || ind.type === 'supply_demand' || ind.type === 'fvg';
+                const defBull = isZone ? 'rgba(16, 185, 129, 0.12)' : ind.type === 'fake_trap' ? '#06b6d4' : '#089981';
+                const defBear = isZone ? 'rgba(239, 68, 68, 0.12)' : ind.type === 'fake_trap' ? '#f59e0b' : '#f23645';
+                const bullVal = ind.bullColor ?? defBull;
+                const bearVal = ind.bearColor ?? defBear;
+                const isEditing = editingIndId === ind.id;
+
+                return (
+                  <div key={ind.id} className="flex flex-col gap-1">
+                    <div className="inline-flex w-fit max-w-[360px] items-center gap-1.5 rounded bg-white/80 px-1.5 py-0.5 text-[#131722] dark:bg-[#131722]/80 dark:text-[#d1d4dc]">
+                      <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: ind.color }} />
+                      <span className={`truncate ${!ind.visible ? 'opacity-45 line-through' : ''}`}>
+                        {ind.name} {settings.showIndicatorInputs ? `(${ind.params})` : ''}
+                        {ind.type === 'rsi' && latestRsi !== null && settings.showIndicatorValues ? ` · ${latestRsi}` : ''}
+                        {ind.type === 'actual_pressure' && actualSummary && settings.showIndicatorValues ? ` · ${actualSummary}` : ''}
+                        {ind.type === 'fake_trap' && fakeSummary && settings.showIndicatorValues ? ` · ${fakeSummary}` : ''}
+                        {ind.type === 'supply_demand' && sdSummary && settings.showIndicatorValues ? ` · ${sdSummary}` : ''}
+                        {ind.type === 'order_blocks' && obSummary && settings.showIndicatorValues ? ` · ${obSummary}` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setEditingIndId((prev) => (prev === ind.id ? null : ind.id))}
+                        title="Edit indicator colors & opacity"
+                        className={`shrink-0 ${isEditing ? 'text-[#2962ff]' : 'text-[#787b86] hover:text-[#131722] dark:hover:text-white'}`}
+                      >
+                        <SlidersHorizontal className="h-3 w-3" />
+                      </button>
+                      <button onClick={() => onToggleIndicatorVisible?.(ind.id)} className="shrink-0 text-[#787b86] hover:text-[#131722] dark:hover:text-white">
+                        {ind.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                      </button>
+                      <button
+                        onClick={() => {
+                          if (isEditing) setEditingIndId(null);
+                          onDeleteIndicator?.(ind.id);
+                        }}
+                        className="shrink-0 text-[#787b86] hover:text-[#f23645]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+
+                    {isEditing && (
+                      <div className="tv-surface flex w-fit flex-wrap items-center gap-2.5 rounded-lg border border-[#e0e3eb] px-2.5 py-1.5 text-[11px] shadow-lg dark:border-[#2a2e39]">
+                        {isDual ? (
+                          <>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[#787b86]">Bull</span>
+                              <ColorPickerPopover
+                                value={bullVal}
+                                onChange={(c) => onUpdateIndicator?.(ind.id, { bullColor: c })}
+                              />
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[#787b86]">Bear</span>
+                              <ColorPickerPopover
+                                value={bearVal}
+                                onChange={(c) => onUpdateIndicator?.(ind.id, { bearColor: c })}
+                              />
+                            </div>
+                            {isZone && (
+                              <div className="flex items-center gap-1 border-l border-[#e0e3eb] pl-2 dark:border-[#2a2e39]">
+                                {[
+                                  { label: 'Dim', pct: 8 },
+                                  { label: 'Soft', pct: 15 },
+                                  { label: 'Bold', pct: 30 },
+                                ].map((preset) => (
+                                  <button
+                                    key={preset.label}
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateIndicator?.(ind.id, {
+                                        bullColor: setColorOpacity(bullVal, preset.pct),
+                                        bearColor: setColorOpacity(bearVal, preset.pct),
+                                      })
+                                    }
+                                    className="rounded border border-[#e0e3eb] px-1.5 py-0.5 text-[10px] hover:bg-[#f0f3fa] dark:border-[#2a2e39] dark:hover:bg-[#2a2e39]"
+                                  >
+                                    {preset.label}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[#787b86]">Color</span>
+                            <ColorPickerPopover
+                              value={ind.color}
+                              onChange={(c) => onUpdateIndicator?.(ind.id, { color: c })}
+                            />
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setEditingIndId(null)}
+                          className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-[#2962ff] hover:bg-[#2962ff]/10"
+                        >
+                          Done
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 

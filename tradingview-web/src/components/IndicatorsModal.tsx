@@ -10,6 +10,8 @@ interface IndicatorCatalogItem {
   params: string;
   category: 'Technicals' | 'Community' | 'Volume';
   color: string;
+  bullColor?: string;
+  bearColor?: string;
   description: string;
 }
 
@@ -20,6 +22,8 @@ const CATALOG: IndicatorCatalogItem[] = [
     params: '1H+5M, Vol 1.3x',
     category: 'Technicals',
     color: '#089981',
+    bullColor: '#089981',
+    bearColor: '#f23645',
     description: 'Marks REAL BUY / REAL SELL & 1H+5M aligned candles backed by strong body close and high volume',
   },
   {
@@ -28,6 +32,8 @@ const CATALOG: IndicatorCatalogItem[] = [
     params: 'Swing 15',
     category: 'Technicals',
     color: '#f59e0b',
+    bullColor: '#06b6d4',
+    bearColor: '#f59e0b',
     description: 'Spots bull traps (FAKE BUY) & bear traps (FAKE SELL) where price sweeps highs/lows and fails',
   },
   {
@@ -36,6 +42,8 @@ const CATALOG: IndicatorCatalogItem[] = [
     params: 'BOS/FVG + 50% EQ',
     category: 'Community',
     color: '#7c3aed',
+    bullColor: 'rgba(16, 185, 129, 0.12)',
+    bearColor: 'rgba(239, 68, 68, 0.12)',
     description: 'Accurate institutional Order Blocks confirmed by BOS/FVG displacement, 50% equilibrium line, and Fresh/Tested/Broken status',
   },
   {
@@ -44,6 +52,8 @@ const CATALOG: IndicatorCatalogItem[] = [
     params: '1H+5M Origin & Repeat',
     category: 'Community',
     color: '#ef4444',
+    bullColor: 'rgba(8, 153, 129, 0.12)',
+    bearColor: 'rgba(242, 54, 69, 0.12)',
     description: 'Highlights exact responsible Origin candles for previous buying/selling & marks Repeat Buy/Sell reactions (x2, x3)',
   },
   {
@@ -52,6 +62,8 @@ const CATALOG: IndicatorCatalogItem[] = [
     params: '10, 3',
     category: 'Technicals',
     color: '#2962ff',
+    bullColor: '#089981',
+    bearColor: '#f23645',
     description: 'Non-repainting ATR trailing trend line with ST BUY and ST SELL flip signals',
   },
   {
@@ -60,6 +72,8 @@ const CATALOG: IndicatorCatalogItem[] = [
     params: '10',
     category: 'Community',
     color: '#089981',
+    bullColor: 'rgba(8, 153, 129, 0.12)',
+    bearColor: 'rgba(242, 54, 69, 0.12)',
     description: 'Highlights bullish and bearish 3-candle imbalance zones directly on chart',
   },
   {

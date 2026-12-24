@@ -86,6 +86,8 @@ export interface ActiveIndicator {
   params: string;
   visible: boolean;
   color: string;
+  bullColor?: string;
+  bearColor?: string;
 }
 
 export interface PriceAlert {

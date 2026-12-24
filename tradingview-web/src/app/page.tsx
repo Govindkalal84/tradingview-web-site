@@ -215,6 +215,9 @@ export default function HomePage() {
         onToggleIndicatorVisible={(id) =>
           setIndicators((prev) => prev.map((i) => (i.id === id ? { ...i, visible: !i.visible } : i)))
         }
+        onUpdateIndicator={(id, patch) =>
+          setIndicators((prev) => prev.map((i) => (i.id === id ? { ...i, ...patch } : i)))
+        }
         onDeleteIndicator={(id) => setIndicators((prev) => prev.filter((i) => i.id !== id))}
         onDrawingsChange={setDrawings}
         onHistoryChange={(u, r) => {
@@ -281,7 +284,19 @@ export default function HomePage() {
           setIndicators((prev) => {
             const exists = prev.some((i) => i.type === item.type);
             if (exists) return prev.filter((i) => i.type !== item.type);
-            return [...prev, { id: `ind_${item.type}`, type: item.type, name: item.name, params: item.params, visible: true, color: item.color }];
+            return [
+              ...prev,
+              {
+                id: `ind_${item.type}`,
+                type: item.type,
+                name: item.name,
+                params: item.params,
+                visible: true,
+                color: item.color,
+                bullColor: item.bullColor,
+                bearColor: item.bearColor,
+              },
+            ];
           });
         }}
       />
