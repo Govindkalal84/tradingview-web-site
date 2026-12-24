@@ -1754,6 +1754,8 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         <LongPositionOverlay
           chart={chartRef.current}
           series={getMainSeries()}
+          bars={candlesDataRef.current}
+          timeframeSeconds={(TIMEFRAMES.find((t) => t.value === timeframe) ?? TIMEFRAMES[2]).seconds}
           positions={positions}
           locked={lockedAll}
           hidden={hideDrawings}

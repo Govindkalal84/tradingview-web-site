@@ -34,7 +34,9 @@ export default function WatchlistPanel({
     <aside className="tv-surface flex h-full flex-col overflow-hidden select-none">
       <div className="flex items-center justify-between border-b border-[#e0e3eb] px-3 py-2 text-[13px] font-semibold dark:border-[#2a2e39]">
         <span>Watchlist</span>
-        <span className="text-[11px] font-normal text-[#787b86]">All markets</span>
+        <span className="text-[11px] font-normal text-[#787b86]">
+          {symbols.length === 1 ? 'BTC' : 'All markets'}
+        </span>
       </div>
 
       <div className="grid grid-cols-[1.15fr_1fr_0.85fr_0.8fr] gap-1 border-b border-[#e0e3eb] px-3 py-1.5 text-[11px] text-[#787b86] dark:border-[#2a2e39]">

@@ -1,14 +1,17 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import type { IChartApi, ISeriesApi, SeriesType, UTCTimestamp } from 'lightweight-charts';
-import { GripVertical, Lock, Trash2, Unlock, X } from 'lucide-react';
+import type { IChartApi, ISeriesApi, Logical, SeriesType, UTCTimestamp } from 'lightweight-charts';
+import { GripVertical, Lock, SlidersHorizontal, Trash2, Unlock, X } from 'lucide-react';
 import ColorPickerPopover from '@/components/ColorPickerPopover';
 import type { LongPosition } from '@/types/chartTools';
+import type { Candle } from '@/types/market';
 
 interface LongPositionOverlayProps {
   chart: IChartApi | null;
   series: ISeriesApi<SeriesType> | null;
+  bars?: Candle[];
+  timeframeSeconds?: number;
   positions: LongPosition[];
   locked?: boolean;
   hidden?: boolean;
@@ -26,9 +29,70 @@ function toSolidAccent(color: string, fallback: string): string {
   return fallback;
 }
 
+function timeToLogical(timeSec: number, bars: Candle[], tfSec: number): number | null {
+  if (!bars.length) return null;
+  const first = bars[0].time;
+  const last = bars[bars.length - 1].time;
+  if (timeSec <= first) return (timeSec - first) / Math.max(1, tfSec);
+  if (timeSec >= last) return bars.length - 1 + (timeSec - last) / Math.max(1, tfSec);
+
+  let lo = 0;
+  let hi = bars.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (bars[mid].time === timeSec) return mid;
+    if (bars[mid].time < timeSec) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  const leftIdx = Math.max(0, hi);
+  const rightIdx = Math.min(bars.length - 1, lo);
+  const span = bars[rightIdx].time - bars[leftIdx].time;
+  if (span <= 0) return leftIdx;
+  return leftIdx + (timeSec - bars[leftIdx].time) / span;
+}
+
+function timeToPixelX(
+  chart: IChartApi,
+  timeSec: number,
+  bars: Candle[],
+  tfSec: number
+): number | null {
+  const direct = chart.timeScale().timeToCoordinate(timeSec as UTCTimestamp);
+  if (direct !== null) return direct;
+  const logical = timeToLogical(timeSec, bars, tfSec);
+  if (logical === null) return null;
+  return chart.timeScale().logicalToCoordinate(logical as Logical);
+}
+
+function pixelXToTime(
+  chart: IChartApi,
+  x: number,
+  bars: Candle[],
+  tfSec: number
+): number | null {
+  const logical = chart.timeScale().coordinateToLogical(x);
+  if (logical !== null && bars.length > 0) {
+    const idx = Math.round(logical);
+    if (idx < 0) return Math.round(bars[0].time + logical * tfSec);
+    if (idx >= bars.length) {
+      return Math.round(bars[bars.length - 1].time + (logical - (bars.length - 1)) * tfSec);
+    }
+    const baseIdx = Math.floor(logical);
+    const frac = logical - baseIdx;
+    const b0 = bars[baseIdx];
+    const b1 = bars[Math.min(bars.length - 1, baseIdx + 1)];
+    const step = b1.time > b0.time ? b1.time - b0.time : tfSec;
+    return Math.round(b0.time + frac * step);
+  }
+  const t = chart.timeScale().coordinateToTime(x);
+  return t !== null ? Number(t) : null;
+}
+
 export default function LongPositionOverlay({
   chart,
   series,
+  bars = [],
+  timeframeSeconds = 300,
   positions,
   locked = false,
   hidden = false,
@@ -39,20 +103,19 @@ export default function LongPositionOverlay({
   const [, setSyncTick] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [toolbarPos, setToolbarPos] = useState<{ top: number; left: number } | null>(null);
-  const prevLenRef = useRef(positions.length);
 
   const positionsRef = useRef(positions);
   positionsRef.current = positions;
+  const barsRef = useRef(bars);
+  barsRef.current = bars;
+  const tfSecRef = useRef(timeframeSeconds);
+  tfSecRef.current = timeframeSeconds;
 
   useEffect(() => {
-    if (positions.length > prevLenRef.current) {
-      setSelectedId(positions[positions.length - 1].id);
-      setToolbarPos(null);
-    } else if (selectedId && !positions.some((p) => p.id === selectedId)) {
+    if (selectedId && !positions.some((p) => p.id === selectedId)) {
       setSelectedId(null);
       setToolbarPos(null);
     }
-    prevLenRef.current = positions.length;
   }, [positions, selectedId]);
 
   const dragRef = useRef<{
@@ -60,7 +123,7 @@ export default function LongPositionOverlay({
     handle: DragHandle;
     startX: number;
     startY: number;
-    secPerPx: number;
+    moved: boolean;
     origEntry: number;
     origTarget: number;
     origStop: number;
@@ -115,9 +178,20 @@ export default function LongPositionOverlay({
       const drag = dragRef.current;
       if (!drag || !chart || !series || !el) return;
 
+      if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) >= 4) {
+        drag.moved = true;
+      }
+
       const rect = el.getBoundingClientRect();
+      const curX = e.clientX - rect.left;
+      const startLocalX = drag.startX - rect.left;
       const rawPrice = series.coordinateToPrice(e.clientY - rect.top);
-      const rawTime = chart.timeScale().coordinateToTime(e.clientX - rect.left);
+      const startP = series.coordinateToPrice(drag.startY - rect.top);
+
+      const curBars = barsRef.current;
+      const curTf = tfSecRef.current;
+      const curT = pixelXToTime(chart, curX, curBars, curTf);
+      const startT = pixelXToTime(chart, startLocalX, curBars, curTf);
 
       onChange(
         positionsRef.current.map((pos) => {
@@ -135,27 +209,23 @@ export default function LongPositionOverlay({
             next.stopPrice = isShort
               ? Math.max(pos.entryPrice + 0.0001, p)
               : Math.min(pos.entryPrice - 0.0001, p);
-          } else if (drag.handle === 'right') {
-            if (rawTime !== null) {
-              const t = Number(rawTime);
-              if (t > pos.entryTime) next.exitTime = t;
-            } else {
-              const estExit = Math.round(drag.origExitTime + (e.clientX - drag.startX) * drag.secPerPx);
-              if (estExit > pos.entryTime) next.exitTime = estExit;
+          } else if (drag.handle === 'right' && curT !== null) {
+            const minWidthTime = Math.max(60, curTf * 2);
+            if (curT > pos.entryTime + minWidthTime) {
+              next.exitTime = curT;
             }
           } else if (drag.handle === 'entry') {
-            if (rawPrice !== null) {
-              const startP = series.coordinateToPrice(drag.startY - rect.top);
-              if (startP !== null) {
-                const deltaP = Number(rawPrice) - Number(startP);
-                next.entryPrice = drag.origEntry + deltaP;
-                next.targetPrice = drag.origTarget + deltaP;
-                next.stopPrice = drag.origStop + deltaP;
-              }
+            if (rawPrice !== null && startP !== null) {
+              const deltaP = Number(rawPrice) - Number(startP);
+              next.entryPrice = drag.origEntry + deltaP;
+              next.targetPrice = drag.origTarget + deltaP;
+              next.stopPrice = drag.origStop + deltaP;
             }
-            const deltaT = Math.round((e.clientX - drag.startX) * drag.secPerPx);
-            next.entryTime = drag.origEntryTime + deltaT;
-            next.exitTime = drag.origExitTime + deltaT;
+            if (curT !== null && startT !== null) {
+              const deltaT = curT - startT;
+              next.entryTime = drag.origEntryTime + deltaT;
+              next.exitTime = drag.origExitTime + deltaT;
+            }
           }
           return next;
         })
@@ -166,9 +236,14 @@ export default function LongPositionOverlay({
       if (toolbarDragRef.current) {
         toolbarDragRef.current = null;
       }
-      if (!dragRef.current) return;
+      const drag = dragRef.current;
+      if (!drag) return;
       dragRef.current = null;
       chart?.applyOptions({ handleScroll: true, handleScale: true });
+      if (!drag.moved) {
+        setSelectedId((prev) => (prev === drag.id ? null : drag.id));
+        setToolbarPos(null);
+      }
     };
 
     window.addEventListener('pointermove', onPointerMove);
@@ -180,7 +255,7 @@ export default function LongPositionOverlay({
   }, [chart, series, onChange]);
 
   if (hidden || !chart || !series || positions.length === 0) {
-    return <div ref={containerRef} className="pointer-events-none absolute inset-0 z-10 overflow-hidden" />;
+    return <div ref={containerRef} className="pointer-events-none absolute inset-0 z-20 overflow-hidden" />;
   }
 
   const selectedPos = selectedId ? positions.find((p) => p.id === selectedId) : null;
@@ -188,7 +263,7 @@ export default function LongPositionOverlay({
   if (toolbarPos) {
     computedToolbarStyle = toolbarPos;
   } else if (selectedPos) {
-    const sx = chart.timeScale().timeToCoordinate(selectedPos.entryTime as UTCTimestamp);
+    const sx = timeToPixelX(chart, selectedPos.entryTime, bars, timeframeSeconds);
     const syTarget = series.priceToCoordinate(selectedPos.targetPrice);
     const syStop = series.priceToCoordinate(selectedPos.stopPrice);
     if (sx !== null && syTarget !== null && syStop !== null) {
@@ -201,7 +276,7 @@ export default function LongPositionOverlay({
   }
 
   return (
-    <div ref={containerRef} className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+    <div ref={containerRef} className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
       {selectedPos && (
         <div
           style={computedToolbarStyle}
@@ -271,6 +346,7 @@ export default function LongPositionOverlay({
             onClick={() => {
               const id = selectedPos.id;
               setSelectedId(null);
+              setToolbarPos(null);
               onDelete(id);
             }}
             className="rounded p-1 text-[#787b86] hover:bg-[#f0f3fa] hover:text-[#f23645] dark:hover:bg-[#2a2e39]"
@@ -279,7 +355,10 @@ export default function LongPositionOverlay({
           </button>
           <button
             type="button"
-            onClick={() => setSelectedId(null)}
+            onClick={() => {
+              setSelectedId(null);
+              setToolbarPos(null);
+            }}
             className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-[#2962ff] hover:bg-[#2962ff]/10"
           >
             Done
@@ -288,8 +367,8 @@ export default function LongPositionOverlay({
       )}
 
       {positions.map((pos) => {
-        const x1 = chart.timeScale().timeToCoordinate(pos.entryTime as UTCTimestamp);
-        const x2 = chart.timeScale().timeToCoordinate(pos.exitTime as UTCTimestamp);
+        const x1 = timeToPixelX(chart, pos.entryTime, bars, timeframeSeconds);
+        const x2 = timeToPixelX(chart, pos.exitTime, bars, timeframeSeconds);
         const yEntry = series.priceToCoordinate(pos.entryPrice);
         const yTarget = series.priceToCoordinate(pos.targetPrice);
         const yStop = series.priceToCoordinate(pos.stopPrice);
@@ -298,7 +377,7 @@ export default function LongPositionOverlay({
 
         const isShort = pos.side === 'short';
         const left = x1;
-        const width = Math.max(90, (x2 ?? x1 + 150) - x1);
+        const width = Math.max(70, (x2 ?? x1 + 140) - x1);
 
         const tpTop = Math.min(yEntry, yTarget);
         const tpHeight = Math.max(6, Math.abs(yTarget - yEntry));
@@ -320,20 +399,18 @@ export default function LongPositionOverlay({
 
         const beginDrag = (handle: DragHandle) => (e: React.PointerEvent) => {
           e.stopPropagation();
-          if (selectedId !== pos.id) {
-            setSelectedId(pos.id);
+          if (isPosLocked) {
+            setSelectedId((prev) => (prev === pos.id ? null : pos.id));
             setToolbarPos(null);
+            return;
           }
-          if (isPosLocked) return;
-          const timeSpan = Math.max(60, pos.exitTime - pos.entryTime);
-          const secPerPx = timeSpan / Math.max(40, width);
           chart.applyOptions({ handleScroll: false, handleScale: false });
           dragRef.current = {
             id: pos.id,
             handle,
             startX: e.clientX,
             startY: e.clientY,
-            secPerPx,
+            moved: false,
             origEntry: pos.entryPrice,
             origTarget: pos.targetPrice,
             origStop: pos.stopPrice,
@@ -382,19 +459,37 @@ export default function LongPositionOverlay({
               <span className="relative z-10 rounded bg-white/90 px-1.5 py-0.5 text-[10px] font-bold text-[#131722] shadow-sm dark:bg-[#131722]/90 dark:text-[#d1d4dc]">
                 {`${isShort ? 'Short' : 'Long'} · R:R ${rr}`}
               </span>
-              <button
-                type="button"
-                title="Delete position"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (selectedId === pos.id) setSelectedId(null);
-                  onDelete(pos.id);
-                }}
-                className="relative z-10 grid h-4 w-4 place-items-center rounded-full bg-[#131722]/80 text-white hover:bg-[#f23645]"
-              >
-                <X className="h-2.5 w-2.5" />
-              </button>
+              <div className="relative z-10 flex items-center gap-1">
+                <button
+                  type="button"
+                  title="Edit colors & settings"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedId((prev) => (prev === pos.id ? null : pos.id));
+                    setToolbarPos(null);
+                  }}
+                  className="grid h-4 w-4 place-items-center rounded-full bg-[#131722]/80 text-white hover:bg-[#2962ff]"
+                >
+                  <SlidersHorizontal className="h-2.5 w-2.5" />
+                </button>
+                <button
+                  type="button"
+                  title="Delete position"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (selectedId === pos.id) {
+                      setSelectedId(null);
+                      setToolbarPos(null);
+                    }
+                    onDelete(pos.id);
+                  }}
+                  className="grid h-4 w-4 place-items-center rounded-full bg-[#131722]/80 text-white hover:bg-[#f23645]"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </div>
             </div>
 
             <div
