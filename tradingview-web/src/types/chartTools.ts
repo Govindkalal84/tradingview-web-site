@@ -65,7 +65,18 @@ export interface ChartDrawing {
   locked: boolean;
 }
 
-export type IndicatorId = 'ema20' | 'ema50' | 'sma20' | 'bb' | 'rsi' | 'fvg' | 'volume';
+export type IndicatorId =
+  | 'ema20'
+  | 'ema50'
+  | 'sma20'
+  | 'bb'
+  | 'rsi'
+  | 'fvg'
+  | 'volume'
+  | 'actual_pressure'
+  | 'fake_trap'
+  | 'supply_demand'
+  | 'supertrend';
 
 export interface ActiveIndicator {
   id: string;

@@ -15,6 +15,38 @@ interface IndicatorCatalogItem {
 
 const CATALOG: IndicatorCatalogItem[] = [
   {
+    type: 'actual_pressure',
+    name: 'Actual Buy / Sell Pressure',
+    params: 'Vol 1.3x, EMA 20',
+    category: 'Technicals',
+    color: '#089981',
+    description: 'Marks REAL BUY & REAL SELL closed candles backed by strong body close and high volume',
+  },
+  {
+    type: 'fake_trap',
+    name: 'Fakeout / Trap Detector (Fake Buy & Sell)',
+    params: 'Swing 15',
+    category: 'Technicals',
+    color: '#f59e0b',
+    description: 'Spots bull traps (FAKE BUY) & bear traps (FAKE SELL) where price sweeps highs/lows and fails',
+  },
+  {
+    type: 'supply_demand',
+    name: 'Previous Buying & Selling Zones',
+    params: 'Supply / Demand',
+    category: 'Community',
+    color: '#ef4444',
+    description: 'Highlights historical Demand (Prev Buy) and Supply (Prev Sell) zones where strong moves started',
+  },
+  {
+    type: 'supertrend',
+    name: 'Supertrend (Trend Flip Signals)',
+    params: '10, 3',
+    category: 'Technicals',
+    color: '#2962ff',
+    description: 'Non-repainting ATR trailing trend line with ST BUY and ST SELL flip signals',
+  },
+  {
     type: 'fvg',
     name: 'FVG / iFVG (Fair Value Gap)',
     params: '10',
@@ -117,7 +149,7 @@ export default function IndicatorsModal({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search indicators (EMA, SMA, Bollinger, RSI, FVG...)"
+            placeholder="Search indicators (Actual Buy, Fakeout, Supply/Demand, Supertrend, EMA...)"
             className="w-full bg-transparent text-sm outline-none"
           />
         </div>

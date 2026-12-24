@@ -9,6 +9,7 @@ import {
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
+  type SeriesMarker,
   type SeriesType,
   type Time,
   type UTCTimestamp,
@@ -44,9 +45,14 @@ import {
   calcEMA,
   calcRSI,
   calcSMA,
+  calcSupertrend,
+  detectActualBuySell,
   detectFairValueGaps,
+  detectFakeBuySell,
+  detectSupplyDemandZones,
   toHeikinAshi,
   type FvgZone,
+  type SupplyDemandZone,
 } from '@/services/indicatorEngine';
 import { subscribeLiveCandle } from '@/services/marketWebSocket';
 import { TIMEFRAMES } from '@/services/symbolsCatalog';
@@ -162,6 +168,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
   const bbUpperRef = useRef<ISeriesApi<'Line'> | null>(null);
   const bbBasisRef = useRef<ISeriesApi<'Line'> | null>(null);
   const bbLowerRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const supertrendRef = useRef<ISeriesApi<'Line'> | null>(null);
   const compareRef = useRef<ISeriesApi<'Line'> | null>(null);
 
   const highLowLinesRef = useRef<IPriceLine[]>([]);
@@ -172,6 +179,12 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
   const fullCandlesRef = useRef<Candle[]>([]);
   const candlesDataRef = useRef<Candle[]>([]);
   const fvgZonesRef = useRef<FvgZone[]>([]);
+  const sdZonesRef = useRef<SupplyDemandZone[]>([]);
+  const actualMarkersRef = useRef<SeriesMarker<Time>[]>([]);
+  const fakeMarkersRef = useRef<SeriesMarker<Time>[]>([]);
+  const supertrendMarkersRef = useRef<SeriesMarker<Time>[]>([]);
+  const indicatorsRef = useRef<ActiveIndicator[]>(indicators);
+  indicatorsRef.current = indicators;
   const drawingsRef = useRef<ChartDrawing[]>([]);
   const undoStackRef = useRef<ChartDrawing[][]>([]);
   const redoStackRef = useRef<ChartDrawing[][]>([]);
@@ -195,6 +208,8 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
   const [liveBadge, setLiveBadge] = useState('Real-time');
   const [hudBar, setHudBar] = useState<Candle | null>(null);
   const [latestRsi, setLatestRsi] = useState<number | null>(null);
+  const [actualSummary, setActualSummary] = useState<string | null>(null);
+  const [fakeSummary, setFakeSummary] = useState<string | null>(null);
   const [countdown, setCountdown] = useState('--:--');
   const [toast, setToast] = useState('');
   const [replayIndex, setReplayIndex] = useState<number | null>(null);
@@ -246,6 +261,23 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     }
   };
 
+  const syncMarkers = (currentIndicators: ActiveIndicator[]) => {
+    const activeSeries = getMainSeries();
+    const isVisible = (t: ActiveIndicator['type']) =>
+      currentIndicators.some((i) => i.type === t && i.visible);
+
+    const merged: SeriesMarker<Time>[] = [];
+    if (isVisible('actual_pressure')) merged.push(...actualMarkersRef.current);
+    if (isVisible('fake_trap')) merged.push(...fakeMarkersRef.current);
+    if (isVisible('supertrend')) merged.push(...supertrendMarkersRef.current);
+    merged.sort((a, b) => Number(a.time) - Number(b.time));
+
+    candleRef.current?.setMarkers(activeSeries === candleRef.current ? merged : []);
+    barRef.current?.setMarkers(activeSeries === barRef.current ? merged : []);
+    lineRef.current?.setMarkers(activeSeries === lineRef.current ? merged : []);
+    areaRef.current?.setMarkers(activeSeries === areaRef.current ? merged : []);
+  };
+
   const redrawSvg = () => {
     const svg = svgRef.current;
     const chart = chartRef.current;
@@ -254,7 +286,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
 
     const parts: string[] = [];
 
-    const fvgInd = indicators.find((i) => i.type === 'fvg');
+    const fvgInd = indicatorsRef.current.find((i) => i.type === 'fvg');
     if (fvgInd && fvgInd.visible) {
       for (const z of fvgZonesRef.current) {
         const x1 = chart.timeScale().timeToCoordinate(z.startTime);
@@ -270,6 +302,34 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         const rh = Math.max(2, Math.abs(y2 - y1));
         parts.push(
           `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="${fill}" stroke="${stroke}" stroke-width="0.8" />`
+        );
+      }
+    }
+
+    const sdInd = indicatorsRef.current.find((i) => i.type === 'supply_demand');
+    if (sdInd && sdInd.visible) {
+      for (const z of sdZonesRef.current) {
+        const x1 = chart.timeScale().timeToCoordinate(z.startTime);
+        const x2 = chart.timeScale().timeToCoordinate(z.endTime);
+        const y1 = activeSeries.priceToCoordinate(z.top);
+        const y2 = activeSeries.priceToCoordinate(z.bottom);
+        if (x1 === null || x2 === null || y1 === null || y2 === null) continue;
+        const isBuy = z.kind === 'prev_buy';
+        const alpha = z.active ? 0.18 : 0.08;
+        const fill = isBuy ? `rgba(8,153,129,${alpha})` : `rgba(242,54,69,${alpha})`;
+        const stroke = isBuy ? 'rgba(8,153,129,0.75)' : 'rgba(242,54,69,0.75)';
+        const dash = z.active ? '' : 'stroke-dasharray="4,3"';
+        const rx = Math.min(x1, x2);
+        const ry = Math.min(y1, y2);
+        const rw = Math.max(18, Math.abs(x2 - x1));
+        const rh = Math.max(6, Math.abs(y2 - y1));
+        const label = isBuy ? 'PREV BUY' : 'PREV SELL';
+        const textCol = isBuy ? '#089981' : '#f23645';
+        parts.push(
+          `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="${fill}" stroke="${stroke}" stroke-width="1" ${dash} />`
+        );
+        parts.push(
+          `<text x="${rx + 4}" y="${ry + Math.min(11, Math.max(9, rh - 2))}" fill="${textCol}" font-size="9" font-weight="700">${label}</text>`
         );
       }
     }
@@ -447,6 +507,34 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     },
   }));
 
+  const updateIndicatorsData = (bars: Candle[]) => {
+    ema20Ref.current?.setData(calcEMA(bars, 20));
+    ema50Ref.current?.setData(calcEMA(bars, 50));
+    sma20Ref.current?.setData(calcSMA(bars, 20));
+    const bb = calcBollinger(bars, 20, 2);
+    bbUpperRef.current?.setData(bb.upper);
+    bbBasisRef.current?.setData(bb.basis);
+    bbLowerRef.current?.setData(bb.lower);
+    const rsiArr = calcRSI(bars, 14);
+    setLatestRsi(rsiArr.length ? rsiArr[rsiArr.length - 1].value : null);
+
+    const st = calcSupertrend(bars, 10, 3);
+    supertrendRef.current?.setData(st.line);
+    supertrendMarkersRef.current = st.markers;
+
+    const actual = detectActualBuySell(bars);
+    actualMarkersRef.current = actual.markers;
+    setActualSummary(actual.summary);
+
+    const fake = detectFakeBuySell(bars);
+    fakeMarkersRef.current = fake.markers;
+    setFakeSummary(fake.summary);
+
+    fvgZonesRef.current = detectFairValueGaps(bars);
+    sdZonesRef.current = detectSupplyDemandZones(bars);
+    syncMarkers(indicatorsRef.current);
+  };
+
   const applyBarsToChart = (bars: Candle[]) => {
     candlesDataRef.current = bars;
     const displayBars = chartType === 'heikin_ashi' ? toHeikinAshi(bars) : bars;
@@ -464,17 +552,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
       }))
     );
 
-    ema20Ref.current?.setData(calcEMA(bars, 20));
-    ema50Ref.current?.setData(calcEMA(bars, 50));
-    sma20Ref.current?.setData(calcSMA(bars, 20));
-    const bb = calcBollinger(bars, 20, 2);
-    bbUpperRef.current?.setData(bb.upper);
-    bbBasisRef.current?.setData(bb.basis);
-    bbLowerRef.current?.setData(bb.lower);
-    const rsiArr = calcRSI(bars, 14);
-    setLatestRsi(rsiArr.length ? rsiArr[rsiArr.length - 1].value : null);
-
-    fvgZonesRef.current = detectFairValueGaps(bars);
+    updateIndicatorsData(bars);
     if (bars.length) {
       setHudBar(bars[bars.length - 1]);
       onPriceUpdate?.(bars[bars.length - 1].close);
@@ -539,6 +617,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     const bbUpper = chart.addLineSeries({ color: '#00bcd4', lineWidth: 1, priceLineVisible: false, visible: false });
     const bbBasis = chart.addLineSeries({ color: '#ff9800', lineWidth: 1, priceLineVisible: false, visible: false });
     const bbLower = chart.addLineSeries({ color: '#00bcd4', lineWidth: 1, priceLineVisible: false, visible: false });
+    const supertrend = chart.addLineSeries({ color: '#089981', lineWidth: 2, priceLineVisible: false, visible: false });
     const cmp = chart.addLineSeries({ color: '#ff9800', lineWidth: 2, priceScaleId: 'compare', priceLineVisible: false, visible: false });
 
     chartRef.current = chart;
@@ -553,6 +632,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     bbUpperRef.current = bbUpper;
     bbBasisRef.current = bbBasis;
     bbLowerRef.current = bbLower;
+    supertrendRef.current = supertrend;
     compareRef.current = cmp;
     setChartReadyTick((t) => t + 1);
 
@@ -668,7 +748,9 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     bbUpperRef.current?.applyOptions({ visible: bbVis, lastValueVisible: false });
     bbBasisRef.current?.applyOptions({ visible: bbVis, lastValueVisible: false });
     bbLowerRef.current?.applyOptions({ visible: bbVis, lastValueVisible: false });
+    supertrendRef.current?.applyOptions({ visible: show('supertrend'), lastValueVisible: labelVis });
 
+    syncMarkers(indicators);
     syncPriceLines(candlesDataRef.current, settings);
     syncHlineDrawings();
     redrawSvg();
@@ -787,7 +869,8 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         if (replayActive) return;
 
         const arr = fullCandlesRef.current;
-        if (arr.length && arr[arr.length - 1].time === bar.time) {
+        const isNewBar = !arr.length || arr[arr.length - 1].time !== bar.time;
+        if (!isNewBar) {
           arr[arr.length - 1] = bar;
         } else {
           arr.push(bar);
@@ -798,6 +881,10 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         lineRef.current?.update({ time: t, value: bar.close });
         areaRef.current?.update({ time: t, value: bar.close });
         volRef.current?.update({ time: t, value: bar.volume, color: bar.close >= bar.open ? 'rgba(8,153,129,0.28)' : 'rgba(242,54,69,0.28)' });
+        if (isNewBar) {
+          updateIndicatorsData(arr);
+          redrawSvg();
+        }
         setHudBar(bar);
         onPriceUpdate?.(bar.close);
       });
@@ -1226,6 +1313,8 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
                   <span className={!ind.visible ? 'opacity-45 line-through' : ''}>
                     {ind.name} {settings.showIndicatorInputs ? `(${ind.params})` : ''}
                     {ind.type === 'rsi' && latestRsi !== null && settings.showIndicatorValues ? ` · ${latestRsi}` : ''}
+                    {ind.type === 'actual_pressure' && actualSummary && settings.showIndicatorValues ? ` · ${actualSummary}` : ''}
+                    {ind.type === 'fake_trap' && fakeSummary && settings.showIndicatorValues ? ` · ${fakeSummary}` : ''}
                   </span>
                   <button onClick={() => onToggleIndicatorVisible?.(ind.id)} className="text-[#787b86] hover:text-[#131722] dark:hover:text-white">
                     {ind.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
