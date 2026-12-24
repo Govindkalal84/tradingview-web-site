@@ -29,6 +29,59 @@ function toSolidAccent(color: string, fallback: string): string {
   return fallback;
 }
 
+function toZoneFill(color: string, fallbackRgb: [number, number, number], mode: 'light' | 'dark'): string {
+  const c = color.trim();
+  const rgba = c.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/i);
+  let r = fallbackRgb[0];
+  let g = fallbackRgb[1];
+  let b = fallbackRgb[2];
+  let a = 0.18;
+  if (rgba) {
+    r = Number(rgba[1]);
+    g = Number(rgba[2]);
+    b = Number(rgba[3]);
+    a = rgba[4] !== undefined ? Number(rgba[4]) : 0.22;
+  } else if (/^#[0-9a-f]{6}$/i.test(c)) {
+    r = parseInt(c.slice(1, 3), 16);
+    g = parseInt(c.slice(3, 5), 16);
+    b = parseInt(c.slice(5, 7), 16);
+  }
+  const finalAlpha =
+    mode === 'dark'
+      ? Math.min(0.45, Math.max(0.28, a * 1.65))
+      : Math.min(0.28, Math.max(0.1, a * 0.85));
+  return `rgba(${r}, ${g}, ${b}, ${finalAlpha.toFixed(2)})`;
+}
+
+function computePositionProgress(
+  pos: LongPosition,
+  bars: Candle[]
+): { time: number; price: number; zone: 'tp' | 'sl' } | null {
+  if (!bars.length) return null;
+  const isShort = pos.side === 'short';
+  let latestBar: Candle | null = null;
+
+  for (const b of bars) {
+    if (b.time < pos.entryTime) continue;
+    if (b.time > pos.exitTime) break;
+    latestBar = b;
+    if (!isShort) {
+      if (b.high >= pos.targetPrice) return { time: b.time, price: pos.targetPrice, zone: 'tp' };
+      if (b.low <= pos.stopPrice) return { time: b.time, price: pos.stopPrice, zone: 'sl' };
+    } else {
+      if (b.low <= pos.targetPrice) return { time: b.time, price: pos.targetPrice, zone: 'tp' };
+      if (b.high >= pos.stopPrice) return { time: b.time, price: pos.stopPrice, zone: 'sl' };
+    }
+  }
+
+  if (!latestBar) return null;
+  const minP = Math.min(pos.targetPrice, pos.stopPrice);
+  const maxP = Math.max(pos.targetPrice, pos.stopPrice);
+  const clampedPrice = Math.min(maxP, Math.max(minP, latestBar.close));
+  const inProfit = isShort ? latestBar.close <= pos.entryPrice : latestBar.close >= pos.entryPrice;
+  return { time: latestBar.time, price: clampedPrice, zone: inProfit ? 'tp' : 'sl' };
+}
+
 function timeToLogical(timeSec: number, bars: Candle[], tfSec: number): number | null {
   if (!bars.length) return null;
   const first = bars[0].time;
@@ -390,12 +443,26 @@ export default function LongPositionOverlay({
         const tpPct = pos.entryPrice > 0 ? ((reward / pos.entryPrice) * 100).toFixed(2) : '0.00';
         const slPct = pos.entryPrice > 0 ? ((risk / pos.entryPrice) * 100).toFixed(2) : '0.00';
 
-        const profitBg = pos.profitColor ?? 'rgba(8, 153, 129, 0.22)';
-        const stopBg = pos.stopColor ?? 'rgba(242, 54, 69, 0.22)';
+        const profitBg = pos.profitColor ?? 'rgba(8, 153, 129, 0.20)';
+        const stopBg = pos.stopColor ?? 'rgba(242, 54, 69, 0.20)';
+        const profitLight = toZoneFill(profitBg, [8, 153, 129], 'light');
+        const profitDark = toZoneFill(profitBg, [8, 153, 129], 'dark');
+        const stopLight = toZoneFill(stopBg, [242, 54, 69], 'light');
+        const stopDark = toZoneFill(stopBg, [242, 54, 69], 'dark');
         const profitBorder = toSolidAccent(profitBg, '#089981');
         const stopBorder = toSolidAccent(stopBg, '#f23645');
         const entryLineCol = pos.lineColor ?? '#787b86';
         const isPosLocked = locked || Boolean(pos.locked);
+        const isSelected = selectedId === pos.id;
+
+        const progress = computePositionProgress(pos, bars);
+        const progressXRaw = progress ? timeToPixelX(chart, progress.time, bars, timeframeSeconds) : null;
+        const progressRelX =
+          progressXRaw !== null ? Math.min(width, Math.max(0, progressXRaw - left)) : 0;
+        const progressY = progress ? series.priceToCoordinate(progress.price) : null;
+
+        const boxTop = Math.min(tpTop, slTop);
+        const boxHeight = Math.max(12, Math.max(tpTop + tpHeight, slTop + slHeight) - boxTop);
 
         const beginDrag = (handle: DragHandle) => (e: React.PointerEvent) => {
           e.stopPropagation();
@@ -421,32 +488,97 @@ export default function LongPositionOverlay({
 
         return (
           <div key={pos.id} className="pointer-events-none absolute inset-0">
+            {/* TP Zone (light base + darker active trend shading on left up to progress candle) */}
             <div
               onPointerDown={beginDrag('entry')}
-              style={{ left, top: tpTop, width, height: tpHeight, backgroundColor: profitBg, borderColor: profitBorder }}
-              className={`pointer-events-auto absolute border ${isPosLocked ? 'cursor-default' : 'cursor-move'}`}
+              style={{
+                left,
+                top: tpTop,
+                width,
+                height: tpHeight,
+                backgroundColor: profitLight,
+                borderColor: `${profitBorder}55`,
+              }}
+              className={`pointer-events-auto absolute border-x border-y ${isPosLocked ? 'cursor-default' : 'cursor-move'}`}
             >
-              <span
-                style={{ color: profitBorder }}
-                className="pointer-events-none select-none px-1.5 text-[10px] font-bold"
-              >
-                {`Target: ${pos.targetPrice.toFixed(2)} (+${tpPct}%)`}
-              </span>
+              {progress && progress.zone === 'tp' && progressRelX > 2 && (
+                <div
+                  style={{ width: progressRelX, height: '100%', backgroundColor: profitDark }}
+                  className="pointer-events-none absolute left-0 top-0"
+                />
+              )}
             </div>
 
+            {/* SL Zone (light base + darker active trend shading if price moves into SL side) */}
             <div
               onPointerDown={beginDrag('entry')}
-              style={{ left, top: slTop, width, height: slHeight, backgroundColor: stopBg, borderColor: stopBorder }}
-              className={`pointer-events-auto absolute border ${isPosLocked ? 'cursor-default' : 'cursor-move'}`}
+              style={{
+                left,
+                top: slTop,
+                width,
+                height: slHeight,
+                backgroundColor: stopLight,
+                borderColor: `${stopBorder}55`,
+              }}
+              className={`pointer-events-auto absolute border-x border-y ${isPosLocked ? 'cursor-default' : 'cursor-move'}`}
             >
-              <span
-                style={{ color: stopBorder }}
-                className="pointer-events-none select-none px-1.5 text-[10px] font-bold"
-              >
-                {`Stop: ${pos.stopPrice.toFixed(2)} (-${slPct}%)`}
-              </span>
+              {progress && progress.zone === 'sl' && progressRelX > 2 && (
+                <div
+                  style={{ width: progressRelX, height: '100%', backgroundColor: stopDark }}
+                  className="pointer-events-none absolute left-0 top-0"
+                />
+              )}
             </div>
 
+            {/* Diagonal dashed connector line from Entry to current/hit trend point */}
+            {progress && progressRelX > 2 && progressY !== null && (
+              <svg
+                style={{ left, top: boxTop, width, height: boxHeight }}
+                className="pointer-events-none absolute overflow-visible"
+              >
+                <line
+                  x1={0}
+                  y1={yEntry - boxTop}
+                  x2={progressRelX}
+                  y2={progressY - boxTop}
+                  stroke="#787b86"
+                  strokeWidth="1.3"
+                  strokeDasharray="4,4"
+                />
+              </svg>
+            )}
+
+            {/* Target & Stop badges shown outside the box when selected so candles remain clean */}
+            {isSelected && (
+              <>
+                <div
+                  style={{
+                    left,
+                    top: isShort ? slTop - 22 : tpTop - 22,
+                    backgroundColor: isShort ? stopBorder : profitBorder,
+                  }}
+                  className="pointer-events-none absolute rounded px-1.5 py-0.5 text-[10px] font-bold text-white shadow-sm"
+                >
+                  {isShort
+                    ? `Stop: ${pos.stopPrice.toFixed(2)} (-${slPct}%)`
+                    : `Target: ${pos.targetPrice.toFixed(2)} (+${tpPct}%)`}
+                </div>
+                <div
+                  style={{
+                    left,
+                    top: isShort ? tpTop + tpHeight + 4 : slTop + slHeight + 4,
+                    backgroundColor: isShort ? profitBorder : stopBorder,
+                  }}
+                  className="pointer-events-none absolute rounded px-1.5 py-0.5 text-[10px] font-bold text-white shadow-sm"
+                >
+                  {isShort
+                    ? `Target: ${pos.targetPrice.toFixed(2)} (+${tpPct}%)`
+                    : `Stop: ${pos.stopPrice.toFixed(2)} (-${slPct}%)`}
+                </div>
+              </>
+            )}
+
+            {/* Entry line + R:R badge + Edit/Delete controls */}
             <div
               onPointerDown={beginDrag('entry')}
               style={{ left, top: yEntry - 9, width, height: 18 }}
@@ -454,62 +586,70 @@ export default function LongPositionOverlay({
             >
               <div
                 style={{ backgroundColor: entryLineCol }}
-                className="pointer-events-none absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2"
+                className="pointer-events-none absolute inset-x-0 top-1/2 h-[1.5px] -translate-y-1/2"
               />
-              <span className="relative z-10 rounded bg-white/90 px-1.5 py-0.5 text-[10px] font-bold text-[#131722] shadow-sm dark:bg-[#131722]/90 dark:text-[#d1d4dc]">
-                {`${isShort ? 'Short' : 'Long'} · R:R ${rr}`}
-              </span>
-              <div className="relative z-10 flex items-center gap-1">
-                <button
-                  type="button"
-                  title="Edit colors & settings"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedId((prev) => (prev === pos.id ? null : pos.id));
-                    setToolbarPos(null);
-                  }}
-                  className="grid h-4 w-4 place-items-center rounded-full bg-[#131722]/80 text-white hover:bg-[#2962ff]"
-                >
-                  <SlidersHorizontal className="h-2.5 w-2.5" />
-                </button>
-                <button
-                  type="button"
-                  title="Delete position"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (selectedId === pos.id) {
+              {isSelected ? (
+                <span className="relative z-10 rounded bg-white/95 px-1.5 py-0.5 text-[10px] font-bold text-[#131722] shadow-sm dark:bg-[#131722]/95 dark:text-[#d1d4dc]">
+                  {`${isShort ? 'Short' : 'Long'} · R:R ${rr}`}
+                </span>
+              ) : (
+                <span />
+              )}
+              {isSelected && (
+                <div className="relative z-10 flex items-center gap-1">
+                  <button
+                    type="button"
+                    title="Edit colors & settings"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedId((prev) => (prev === pos.id ? null : pos.id));
+                      setToolbarPos(null);
+                    }}
+                    className="grid h-4 w-4 place-items-center rounded-full bg-[#131722]/80 text-white hover:bg-[#2962ff]"
+                  >
+                    <SlidersHorizontal className="h-2.5 w-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Delete position"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
                       setSelectedId(null);
                       setToolbarPos(null);
-                    }
-                    onDelete(pos.id);
-                  }}
-                  className="grid h-4 w-4 place-items-center rounded-full bg-[#131722]/80 text-white hover:bg-[#f23645]"
-                >
-                  <X className="h-2.5 w-2.5" />
-                </button>
-              </div>
+                      onDelete(pos.id);
+                    }}
+                    className="grid h-4 w-4 place-items-center rounded-full bg-[#131722]/80 text-white hover:bg-[#f23645]"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              )}
             </div>
 
-            <div
-              title={isShort ? 'Drag Stop Loss' : 'Drag Target'}
-              onPointerDown={beginDrag(isShort ? 'stop' : 'target')}
-              style={{ left: left + width / 2 - 5, top: (isShort ? yStop : yTarget) - 5, borderColor: isShort ? stopBorder : profitBorder }}
-              className="pointer-events-auto absolute h-2.5 w-2.5 cursor-ns-resize rounded-full border-2 bg-white shadow"
-            />
-            <div
-              title={isShort ? 'Drag Target' : 'Drag Stop Loss'}
-              onPointerDown={beginDrag(isShort ? 'target' : 'stop')}
-              style={{ left: left + width / 2 - 5, top: (isShort ? yTarget : yStop) - 5, borderColor: isShort ? profitBorder : stopBorder }}
-              className="pointer-events-auto absolute h-2.5 w-2.5 cursor-ns-resize rounded-full border-2 bg-white shadow"
-            />
-            <div
-              title="Drag to resize width"
-              onPointerDown={beginDrag('right')}
-              style={{ left: left + width - 5, top: yEntry - 5, borderColor: entryLineCol }}
-              className="pointer-events-auto absolute h-2.5 w-2.5 cursor-ew-resize rounded-full border-2 bg-white shadow"
-            />
+            {isSelected && (
+              <>
+                <div
+                  title={isShort ? 'Drag Stop Loss' : 'Drag Target'}
+                  onPointerDown={beginDrag(isShort ? 'stop' : 'target')}
+                  style={{ left: left - 4, top: (isShort ? slTop : tpTop) - 4 }}
+                  className="pointer-events-auto absolute h-2.5 w-2.5 cursor-ns-resize rounded-sm border-2 border-[#2962ff] bg-white shadow"
+                />
+                <div
+                  title={isShort ? 'Drag Target' : 'Drag Stop Loss'}
+                  onPointerDown={beginDrag(isShort ? 'target' : 'stop')}
+                  style={{ left: left - 4, top: (isShort ? tpTop + tpHeight : slTop + slHeight) - 5 }}
+                  className="pointer-events-auto absolute h-2.5 w-2.5 cursor-ns-resize rounded-sm border-2 border-[#2962ff] bg-white shadow"
+                />
+                <div
+                  title="Drag to resize width"
+                  onPointerDown={beginDrag('right')}
+                  style={{ left: left + width - 5, top: yEntry - 5 }}
+                  className="pointer-events-auto absolute h-2.5 w-2.5 cursor-ew-resize rounded-sm border-2 border-[#2962ff] bg-white shadow"
+                />
+              </>
+            )}
           </div>
         );
       })}
