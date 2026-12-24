@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { IChartApi, ISeriesApi, SeriesType, UTCTimestamp } from 'lightweight-charts';
-import { X } from 'lucide-react';
+import { GripVertical, Lock, Trash2, Unlock, X } from 'lucide-react';
 import ColorPickerPopover from '@/components/ColorPickerPopover';
 import type { LongPosition } from '@/types/chartTools';
 
@@ -18,6 +18,14 @@ interface LongPositionOverlayProps {
 
 type DragHandle = 'target' | 'stop' | 'entry' | 'right';
 
+function toSolidAccent(color: string, fallback: string): string {
+  const c = color.trim();
+  const rgba = c.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (rgba) return `rgb(${rgba[1]}, ${rgba[2]}, ${rgba[3]})`;
+  if (/^#[0-9a-f]{6}$/i.test(c)) return c;
+  return fallback;
+}
+
 export default function LongPositionOverlay({
   chart,
   series,
@@ -30,9 +38,19 @@ export default function LongPositionOverlay({
   const containerRef = useRef<HTMLDivElement>(null);
   const [, setSyncTick] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const prevLenRef = useRef(positions.length);
 
   const positionsRef = useRef(positions);
   positionsRef.current = positions;
+
+  useEffect(() => {
+    if (positions.length > prevLenRef.current) {
+      setSelectedId(positions[positions.length - 1].id);
+    } else if (selectedId && !positions.some((p) => p.id === selectedId)) {
+      setSelectedId(null);
+    }
+    prevLenRef.current = positions.length;
+  }, [positions, selectedId]);
 
   const dragRef = useRef<{
     id: string;
@@ -45,14 +63,24 @@ export default function LongPositionOverlay({
 
   useEffect(() => {
     if (!chart) return;
-    const onRangeChange = () => setSyncTick((t) => t + 1);
-    chart.timeScale().subscribeVisibleLogicalRangeChange(onRangeChange);
+    let rafId: number | null = null;
+    const scheduleSync = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        setSyncTick((t) => t + 1);
+      });
+    };
+    chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleSync);
 
-    const ro = new ResizeObserver(onRangeChange);
+    const ro = new ResizeObserver(scheduleSync);
     if (containerRef.current) ro.observe(containerRef.current);
+    window.addEventListener('wheel', scheduleSync, { passive: true });
 
     return () => {
-      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRangeChange);
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(scheduleSync);
+      window.removeEventListener('wheel', scheduleSync);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       ro.disconnect();
     };
   }, [chart]);
@@ -119,34 +147,89 @@ export default function LongPositionOverlay({
   }
 
   const selectedPos = selectedId ? positions.find((p) => p.id === selectedId) : null;
+  let toolbarStyle: { top: number; left: number } | null = null;
+  if (selectedPos) {
+    const sx = chart.timeScale().timeToCoordinate(selectedPos.entryTime as UTCTimestamp);
+    const syTarget = series.priceToCoordinate(selectedPos.targetPrice);
+    const syStop = series.priceToCoordinate(selectedPos.stopPrice);
+    if (sx !== null && syTarget !== null && syStop !== null) {
+      const boxTop = Math.min(syTarget, syStop);
+      const elW = containerRef.current?.clientWidth ?? 900;
+      const top = Math.max(48, boxTop - 44);
+      const left = Math.min(Math.max(12, sx - 80), Math.max(12, elW - 360));
+      toolbarStyle = { top, left };
+    }
+  }
 
   return (
     <div ref={containerRef} className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
       {selectedPos && (
         <div
-          className="tv-surface pointer-events-auto absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-md border border-[#e0e3eb] px-2.5 py-1 text-xs shadow-lg dark:border-[#2a2e39]"
+          style={toolbarStyle ?? undefined}
+          className={`tv-surface pointer-events-auto absolute z-30 flex items-center gap-2 rounded-lg border border-[#e0e3eb] px-2.5 py-1.5 text-xs shadow-xl dark:border-[#2a2e39] ${
+            toolbarStyle ? '' : 'left-1/2 top-3 -translate-x-1/2'
+          }`}
           onPointerDown={(e) => e.stopPropagation()}
         >
+          <GripVertical className="h-3.5 w-3.5 text-[#787b86]" />
           <span className="font-semibold">
-            {selectedPos.side === 'short' ? 'Short Position' : 'Long Position'}
+            {selectedPos.side === 'short' ? 'Short' : 'Long'}
           </span>
-          <span className="text-[#787b86]">TP</span>
-          <ColorPickerPopover
-            value={selectedPos.profitColor ?? 'rgba(8, 153, 129, 0.22)'}
-            onChange={(col) =>
-              onChange(positions.map((p) => (p.id === selectedPos.id ? { ...p, profitColor: col } : p)))
-            }
-          />
-          <span className="text-[#787b86]">SL</span>
-          <ColorPickerPopover
-            value={selectedPos.stopColor ?? 'rgba(242, 54, 69, 0.22)'}
-            onChange={(col) =>
-              onChange(positions.map((p) => (p.id === selectedPos.id ? { ...p, stopColor: col } : p)))
-            }
-          />
+          <div className="flex items-center gap-1" title="Profit (Target) Color & Opacity">
+            <span className="text-[11px] text-[#787b86]">TP</span>
+            <ColorPickerPopover
+              value={selectedPos.profitColor ?? 'rgba(8, 153, 129, 0.22)'}
+              onChange={(col) =>
+                onChange(positions.map((p) => (p.id === selectedPos.id ? { ...p, profitColor: col } : p)))
+              }
+            />
+          </div>
+          <div className="flex items-center gap-1" title="Stop Loss Color & Opacity">
+            <span className="text-[11px] text-[#787b86]">SL</span>
+            <ColorPickerPopover
+              value={selectedPos.stopColor ?? 'rgba(242, 54, 69, 0.22)'}
+              onChange={(col) =>
+                onChange(positions.map((p) => (p.id === selectedPos.id ? { ...p, stopColor: col } : p)))
+              }
+            />
+          </div>
+          <div className="flex items-center gap-1" title="Entry Line Color">
+            <span className="text-[11px] text-[#787b86]">Line</span>
+            <ColorPickerPopover
+              value={selectedPos.lineColor ?? '#787b86'}
+              onChange={(col) =>
+                onChange(positions.map((p) => (p.id === selectedPos.id ? { ...p, lineColor: col } : p)))
+              }
+            />
+          </div>
           <button
+            type="button"
+            title={selectedPos.locked ? 'Unlock position' : 'Lock position'}
+            onClick={() =>
+              onChange(positions.map((p) => (p.id === selectedPos.id ? { ...p, locked: !p.locked } : p)))
+            }
+            className={`rounded p-1 hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39] ${
+              selectedPos.locked ? 'text-[#2962ff]' : 'text-[#787b86]'
+            }`}
+          >
+            {selectedPos.locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            type="button"
+            title="Delete position"
+            onClick={() => {
+              const id = selectedPos.id;
+              setSelectedId(null);
+              onDelete(id);
+            }}
+            className="rounded p-1 text-[#787b86] hover:bg-[#f0f3fa] hover:text-[#f23645] dark:hover:bg-[#2a2e39]"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
             onClick={() => setSelectedId(null)}
-            className="rounded px-1.5 py-0.5 text-[#787b86] hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39]"
+            className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-[#2962ff] hover:bg-[#2962ff]/10"
           >
             Done
           </button>
@@ -179,11 +262,15 @@ export default function LongPositionOverlay({
 
         const profitBg = pos.profitColor ?? 'rgba(8, 153, 129, 0.22)';
         const stopBg = pos.stopColor ?? 'rgba(242, 54, 69, 0.22)';
+        const profitBorder = toSolidAccent(profitBg, '#089981');
+        const stopBorder = toSolidAccent(stopBg, '#f23645');
+        const entryLineCol = pos.lineColor ?? '#787b86';
+        const isPosLocked = locked || Boolean(pos.locked);
 
         const beginDrag = (handle: DragHandle) => (e: React.PointerEvent) => {
           e.stopPropagation();
           setSelectedId(pos.id);
-          if (locked) return;
+          if (isPosLocked) return;
           chart.applyOptions({ handleScroll: false, handleScale: false });
           dragRef.current = {
             id: pos.id,
@@ -199,20 +286,26 @@ export default function LongPositionOverlay({
           <div key={pos.id} className="pointer-events-none absolute inset-0">
             <div
               onPointerDown={() => setSelectedId(pos.id)}
-              style={{ left, top: tpTop, width, height: tpHeight, backgroundColor: profitBg }}
-              className="pointer-events-auto absolute border border-[#089981]"
+              style={{ left, top: tpTop, width, height: tpHeight, backgroundColor: profitBg, borderColor: profitBorder }}
+              className="pointer-events-auto absolute border"
             >
-              <span className="pointer-events-none select-none px-1.5 text-[10px] font-bold text-[#089981]">
+              <span
+                style={{ color: profitBorder }}
+                className="pointer-events-none select-none px-1.5 text-[10px] font-bold"
+              >
                 {`Target: ${pos.targetPrice.toFixed(2)} (+${tpPct}%)`}
               </span>
             </div>
 
             <div
               onPointerDown={() => setSelectedId(pos.id)}
-              style={{ left, top: slTop, width, height: slHeight, backgroundColor: stopBg }}
-              className="pointer-events-auto absolute border border-[#f23645]"
+              style={{ left, top: slTop, width, height: slHeight, backgroundColor: stopBg, borderColor: stopBorder }}
+              className="pointer-events-auto absolute border"
             >
-              <span className="pointer-events-none select-none px-1.5 text-[10px] font-bold text-[#f23645]">
+              <span
+                style={{ color: stopBorder }}
+                className="pointer-events-none select-none px-1.5 text-[10px] font-bold"
+              >
                 {`Stop: ${pos.stopPrice.toFixed(2)} (-${slPct}%)`}
               </span>
             </div>
@@ -220,9 +313,12 @@ export default function LongPositionOverlay({
             <div
               onPointerDown={beginDrag('entry')}
               style={{ left, top: yEntry - 9, width, height: 18 }}
-              className="pointer-events-auto absolute flex cursor-ns-resize items-center justify-between px-1.5"
+              className={`pointer-events-auto absolute flex items-center justify-between px-1.5 ${isPosLocked ? 'cursor-default' : 'cursor-ns-resize'}`}
             >
-              <div className="pointer-events-none absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 bg-[#787b86]" />
+              <div
+                style={{ backgroundColor: entryLineCol }}
+                className="pointer-events-none absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2"
+              />
               <span className="relative z-10 rounded bg-white/90 px-1.5 py-0.5 text-[10px] font-bold text-[#131722] shadow-sm dark:bg-[#131722]/90 dark:text-[#d1d4dc]">
                 {`${isShort ? 'Short' : 'Long'} · R:R ${rr}`}
               </span>
@@ -244,20 +340,20 @@ export default function LongPositionOverlay({
             <div
               title={isShort ? 'Drag Stop Loss' : 'Drag Target'}
               onPointerDown={beginDrag(isShort ? 'stop' : 'target')}
-              style={{ left: left + width / 2 - 5, top: (isShort ? yStop : yTarget) - 5, borderColor: isShort ? '#f23645' : '#089981' }}
+              style={{ left: left + width / 2 - 5, top: (isShort ? yStop : yTarget) - 5, borderColor: isShort ? stopBorder : profitBorder }}
               className="pointer-events-auto absolute h-2.5 w-2.5 cursor-ns-resize rounded-full border-2 bg-white shadow"
             />
             <div
               title={isShort ? 'Drag Target' : 'Drag Stop Loss'}
               onPointerDown={beginDrag(isShort ? 'target' : 'stop')}
-              style={{ left: left + width / 2 - 5, top: (isShort ? yTarget : yStop) - 5, borderColor: isShort ? '#089981' : '#f23645' }}
+              style={{ left: left + width / 2 - 5, top: (isShort ? yTarget : yStop) - 5, borderColor: isShort ? profitBorder : stopBorder }}
               className="pointer-events-auto absolute h-2.5 w-2.5 cursor-ns-resize rounded-full border-2 bg-white shadow"
             />
             <div
               title="Drag to resize width"
               onPointerDown={beginDrag('right')}
-              style={{ left: left + width - 5, top: yEntry - 5 }}
-              className="pointer-events-auto absolute h-2.5 w-2.5 cursor-ew-resize rounded-full border-2 border-[#2962ff] bg-white shadow"
+              style={{ left: left + width - 5, top: yEntry - 5, borderColor: entryLineCol }}
+              className="pointer-events-auto absolute h-2.5 w-2.5 cursor-ew-resize rounded-full border-2 bg-white shadow"
             />
           </div>
         );

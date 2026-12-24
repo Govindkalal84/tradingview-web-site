@@ -43,6 +43,8 @@ export interface LongPosition {
   stopPrice: number;
   profitColor?: string;
   stopColor?: string;
+  lineColor?: string;
+  locked?: boolean;
 }
 
 export interface PositionBoxData {
