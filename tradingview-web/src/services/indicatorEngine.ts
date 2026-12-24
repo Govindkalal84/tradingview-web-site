@@ -378,26 +378,24 @@ export function detectActualBuySell(
     if (isActualBuy) {
       lastSignalIdx = i;
       const mtfMatch = bias1h === 'BUY' && bias5m === 'BUY';
-      const label = mtfMatch ? '1H+5M BUY' : 'REAL BUY';
-      lastLabel = label;
+      lastLabel = mtfMatch ? '1H+5M BUY' : 'REAL BUY';
       markers.push({
         time: b.time as UTCTimestamp,
         position: 'belowBar',
         color: '#089981',
         shape: 'arrowUp',
-        text: label,
+        text: mtfMatch ? 'MTF BUY' : 'R-BUY',
       });
     } else if (isActualSell) {
       lastSignalIdx = i;
       const mtfMatch = bias1h === 'SELL' && bias5m === 'SELL';
-      const label = mtfMatch ? '1H+5M SELL' : 'REAL SELL';
-      lastLabel = label;
+      lastLabel = mtfMatch ? '1H+5M SELL' : 'REAL SELL';
       markers.push({
         time: b.time as UTCTimestamp,
         position: 'aboveBar',
         color: '#f23645',
         shape: 'arrowDown',
-        text: label,
+        text: mtfMatch ? 'MTF SELL' : 'R-SELL',
       });
     }
   }
@@ -468,7 +466,7 @@ export function detectFakeBuySell(bars: Candle[]): {
         position: 'aboveBar',
         color: '#f59e0b',
         shape: 'arrowDown',
-        text: 'FAKE BUY',
+        text: 'F-BUY',
       });
     } else if (sweptLowAndFailed || sharpLowerRejection) {
       lastTrapIdx = i;
@@ -478,7 +476,7 @@ export function detectFakeBuySell(bars: Candle[]): {
         position: 'belowBar',
         color: '#06b6d4',
         shape: 'arrowUp',
-        text: 'FAKE SELL',
+        text: 'F-SELL',
       });
     }
   }
@@ -809,7 +807,7 @@ function scanOrderBlocksForTf(
 
       const markers: SeriesMarker<Time>[] = reaction.repeatMarkers.map((m) => ({
         ...m,
-        text: `${timeframeTag} ${obShort} RETEST`,
+        text: `${obShort} RPT`,
       }));
       if (originBarTime !== null) {
         markers.push({
@@ -817,7 +815,7 @@ function scanOrderBlocksForTf(
           position: cand.kind === 'bull_ob' ? 'belowBar' : 'aboveBar',
           color: cand.kind === 'bull_ob' ? '#089981' : '#f23645',
           shape: 'square',
-          text: `${timeframeTag} ${obShort}`,
+          text: `${obShort}`,
         });
       }
 
@@ -930,7 +928,7 @@ export function alignBackendOrderBlocks(
         position: ob.kind === 'bull_ob' ? 'belowBar' : 'aboveBar',
         color: ob.kind === 'bull_ob' ? '#089981' : '#f23645',
         shape: 'square',
-        text: `${ob.timeframeTag} ${ob.kind === 'bull_ob' ? '+OB' : '-OB'}`,
+        text: `${ob.kind === 'bull_ob' ? '+OB' : '-OB'}`,
       });
     }
   }

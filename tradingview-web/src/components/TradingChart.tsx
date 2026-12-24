@@ -355,8 +355,10 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
             );
           }
         }
+        const labelX = rw >= 72 ? rx + rw - 6 : rx + 4;
+        const anchor = rw >= 72 ? 'end' : 'start';
         parts.push(
-          `<text x="${rx + 5}" y="${ry + Math.min(11, Math.max(9, rh - 2))}" fill="${textCol}" font-size="9" font-weight="700">${label}</text>`
+          `<text x="${labelX}" y="${ry + Math.min(11, Math.max(9, rh - 2))}" fill="${textCol}" font-size="9" font-weight="700" text-anchor="${anchor}">${label}</text>`
         );
       }
     }
@@ -406,8 +408,10 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
             );
           }
         }
+        const labelX = rw >= 72 ? rx + rw - 6 : rx + 4;
+        const anchor = rw >= 72 ? 'end' : 'start';
         parts.push(
-          `<text x="${rx + 5}" y="${ry + Math.min(11, Math.max(9, rh - 2))}" fill="${textCol}" font-size="9" font-weight="700">${label}</text>`
+          `<text x="${labelX}" y="${ry + Math.min(11, Math.max(9, rh - 2))}" fill="${textCol}" font-size="9" font-weight="700" text-anchor="${anchor}">${label}</text>`
         );
       }
     }
@@ -1452,9 +1456,9 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
           {settings.showIndicatorTitles && indicators.length > 0 && (
             <div className="pointer-events-auto mt-0.5 flex flex-col gap-0.5 text-[11px]">
               {indicators.map((ind) => (
-                <div key={ind.id} className="inline-flex w-fit items-center gap-1.5 rounded bg-white/75 px-1.5 py-0.5 text-[#131722] dark:bg-[#131722]/75 dark:text-[#d1d4dc]">
-                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: ind.color }} />
-                  <span className={!ind.visible ? 'opacity-45 line-through' : ''}>
+                <div key={ind.id} className="inline-flex w-fit max-w-[360px] items-center gap-1.5 rounded bg-white/80 px-1.5 py-0.5 text-[#131722] dark:bg-[#131722]/80 dark:text-[#d1d4dc]">
+                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: ind.color }} />
+                  <span className={`truncate ${!ind.visible ? 'opacity-45 line-through' : ''}`}>
                     {ind.name} {settings.showIndicatorInputs ? `(${ind.params})` : ''}
                     {ind.type === 'rsi' && latestRsi !== null && settings.showIndicatorValues ? ` · ${latestRsi}` : ''}
                     {ind.type === 'actual_pressure' && actualSummary && settings.showIndicatorValues ? ` · ${actualSummary}` : ''}
@@ -1462,51 +1466,51 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
                     {ind.type === 'supply_demand' && sdSummary && settings.showIndicatorValues ? ` · ${sdSummary}` : ''}
                     {ind.type === 'order_blocks' && obSummary && settings.showIndicatorValues ? ` · ${obSummary}` : ''}
                   </span>
-                  <button onClick={() => onToggleIndicatorVisible?.(ind.id)} className="text-[#787b86] hover:text-[#131722] dark:hover:text-white">
+                  <button onClick={() => onToggleIndicatorVisible?.(ind.id)} className="shrink-0 text-[#787b86] hover:text-[#131722] dark:hover:text-white">
                     {ind.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
                   </button>
-                  <button onClick={() => onDeleteIndicator?.(ind.id)} className="text-[#787b86] hover:text-[#f23645]">
+                  <button onClick={() => onDeleteIndicator?.(ind.id)} className="shrink-0 text-[#787b86] hover:text-[#f23645]">
                     <X className="h-3 w-3" />
                   </button>
                 </div>
               ))}
             </div>
           )}
-        </div>
 
-        {/* Floating "L" (Long Position) & "S" (Short Position) buttons on left side of chart */}
-        <div className="absolute left-3 top-32 z-20 flex flex-col gap-1">
-          <button
-            type="button"
-            onClick={() => {
-              const next = !isLongToolActive;
-              setIsLongToolActive(next);
-              setTool(next ? 'long_pos' : 'cursor');
-            }}
-            title="Long Position Tool"
-            className={`grid h-7 w-7 place-items-center rounded border text-xs font-bold shadow-sm transition ${
-              isLongToolActive
-                ? 'border-[#089981] bg-[#089981] text-white'
-                : 'border-[#e0e3eb] bg-white/95 text-[#131722] hover:bg-[#f0f3fa] dark:border-[#2a2e39] dark:bg-[#1e222d] dark:text-[#d1d4dc]'
-            }`}
-          >
-            L
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setIsLongToolActive(false);
-              setTool((prev) => (prev === 'short_pos' ? 'cursor' : 'short_pos'));
-            }}
-            title="Short Position Tool"
-            className={`grid h-7 w-7 place-items-center rounded border text-xs font-bold shadow-sm transition ${
-              tool === 'short_pos'
-                ? 'border-[#f23645] bg-[#f23645] text-white'
-                : 'border-[#e0e3eb] bg-white/95 text-[#131722] hover:bg-[#f0f3fa] dark:border-[#2a2e39] dark:bg-[#1e222d] dark:text-[#d1d4dc]'
-            }`}
-          >
-            S
-          </button>
+          {/* Quick "L" (Long Position) & "S" (Short Position) buttons positioned cleanly below the legend */}
+          <div className="pointer-events-auto mt-1 flex w-fit items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !isLongToolActive;
+                setIsLongToolActive(next);
+                setTool(next ? 'long_pos' : 'cursor');
+              }}
+              title="Long Position Tool"
+              className={`grid h-7 w-7 place-items-center rounded border text-xs font-bold shadow-sm transition ${
+                isLongToolActive
+                  ? 'border-[#089981] bg-[#089981] text-white'
+                  : 'border-[#e0e3eb] bg-white/95 text-[#131722] hover:bg-[#f0f3fa] dark:border-[#2a2e39] dark:bg-[#1e222d] dark:text-[#d1d4dc]'
+              }`}
+            >
+              L
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsLongToolActive(false);
+                setTool((prev) => (prev === 'short_pos' ? 'cursor' : 'short_pos'));
+              }}
+              title="Short Position Tool"
+              className={`grid h-7 w-7 place-items-center rounded border text-xs font-bold shadow-sm transition ${
+                tool === 'short_pos'
+                  ? 'border-[#f23645] bg-[#f23645] text-white'
+                  : 'border-[#e0e3eb] bg-white/95 text-[#131722] hover:bg-[#f0f3fa] dark:border-[#2a2e39] dark:bg-[#1e222d] dark:text-[#d1d4dc]'
+              }`}
+            >
+              S
+            </button>
+          </div>
         </div>
 
         {/* Floating Favorite Drawing Tools Bar */}
