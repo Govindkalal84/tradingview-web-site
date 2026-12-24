@@ -32,6 +32,22 @@ export interface SupplyDemandZone {
   repeatCount: number;
 }
 
+export interface OrderBlockZone {
+  id: string;
+  kind: 'bull_ob' | 'bear_ob';
+  timeframeTag: '1H' | '5M' | 'CHART';
+  originTime: UTCTimestamp;
+  originBarTime: UTCTimestamp | null;
+  startTime: UTCTimestamp;
+  endTime: UTCTimestamp;
+  top: number;
+  mid: number;
+  bottom: number;
+  status: 'fresh' | 'tested' | 'broken';
+  retestCount: number;
+  bosConfirmed: boolean;
+}
+
 export function toHeikinAshi(bars: Candle[]): Candle[] {
   const out: Candle[] = [];
   for (let i = 0; i < bars.length; i++) {
@@ -695,4 +711,184 @@ export function detectSupplyDemandZones(
   const summary = zones.length ? `1H+5M · ${activeCount} Active · ${totalRepeats} Repeats` : null;
 
   return { zones, markers, summary };
+}
+
+function scanOrderBlocksForTf(
+  sourceBars: Candle[],
+  evalBars: Candle[],
+  timeframeTag: '1H' | '5M' | 'CHART'
+): { blocks: OrderBlockZone[]; markers: SeriesMarker<Time>[] } {
+  if (sourceBars.length < 25 || !evalBars.length) return { blocks: [], markers: [] };
+
+  const atr = calcATR(sourceBars, 14);
+  const chartStartTime = evalBars[0].time as UTCTimestamp;
+  const bullItems: { block: OrderBlockZone; markers: SeriesMarker<Time>[] }[] = [];
+  const bearItems: { block: OrderBlockZone; markers: SeriesMarker<Time>[] }[] = [];
+
+  for (let i = 12; i < sourceBars.length - 3; i++) {
+    const ob = sourceBars[i];
+    const c1 = sourceBars[i + 1];
+    const c2 = sourceBars[i + 2];
+    const localAtr = atr[i] || Math.max(ob.high - ob.low, 0.0001);
+
+    let swingHigh = -Infinity;
+    let swingLow = Infinity;
+    for (let j = i - 10; j < i; j++) {
+      if (sourceBars[j].high > swingHigh) swingHigh = sourceBars[j].high;
+      if (sourceBars[j].low < swingLow) swingLow = sourceBars[j].low;
+    }
+
+    const bullMoveEnd = Math.max(c1.close, c2.close);
+    const bullBos = bullMoveEnd > swingHigh;
+    const bullFvg = c2.low > ob.high;
+    const isBullOb =
+      ob.close < ob.open &&
+      c1.close > c1.open &&
+      bullMoveEnd - ob.low >= localAtr * 1.45 &&
+      (bullBos || bullFvg);
+
+    const bearMoveEnd = Math.min(c1.close, c2.close);
+    const bearBos = bearMoveEnd < swingLow;
+    const bearFvg = c2.high < ob.low;
+    const isBearOb =
+      ob.close > ob.open &&
+      c1.close < c1.open &&
+      ob.high - bearMoveEnd >= localAtr * 1.45 &&
+      (bearBos || bearFvg);
+
+    const candidates: {
+      kind: 'bull_ob' | 'bear_ob';
+      matched: boolean;
+      top: number;
+      bottom: number;
+      bosConfirmed: boolean;
+      list: { block: OrderBlockZone; markers: SeriesMarker<Time>[] }[];
+    }[] = [
+      {
+        kind: 'bull_ob',
+        matched: isBullOb,
+        top: ob.open > ob.low ? ob.open : ob.high,
+        bottom: ob.low,
+        bosConfirmed: bullBos,
+        list: bullItems,
+      },
+      {
+        kind: 'bear_ob',
+        matched: isBearOb,
+        top: ob.high,
+        bottom: ob.high > ob.open ? ob.open : ob.low,
+        bosConfirmed: bearBos,
+        list: bearItems,
+      },
+    ];
+
+    for (const cand of candidates) {
+      if (!cand.matched || cand.top <= cand.bottom) continue;
+
+      const overlaps = cand.list.some((item) =>
+        cand.kind === 'bull_ob'
+          ? Math.abs(item.block.bottom - cand.bottom) < localAtr * 0.55
+          : Math.abs(item.block.top - cand.top) < localAtr * 0.55
+      );
+      if (overlaps) continue;
+
+      const evalKind = cand.kind === 'bull_ob' ? 'prev_buy' : 'prev_sell';
+      const reaction = evaluateZoneReactions(evalBars, evalKind, cand.top, cand.bottom, c2.time, timeframeTag);
+      if (reaction.endTime < chartStartTime) continue;
+
+      const status: OrderBlockZone['status'] = !reaction.active
+        ? 'broken'
+        : reaction.repeatCount > 0
+          ? 'tested'
+          : 'fresh';
+
+      const originBarTime = alignTimeToChart(ob.time, evalBars);
+      const startTime = (ob.time < chartStartTime ? chartStartTime : ob.time) as UTCTimestamp;
+      const mid = Number(((cand.top + cand.bottom) / 2).toFixed(4));
+      const obShort = cand.kind === 'bull_ob' ? '+OB' : '-OB';
+
+      const markers: SeriesMarker<Time>[] = reaction.repeatMarkers.map((m) => ({
+        ...m,
+        text: `${timeframeTag} ${obShort} RETEST`,
+      }));
+      if (originBarTime !== null) {
+        markers.push({
+          time: originBarTime,
+          position: cand.kind === 'bull_ob' ? 'belowBar' : 'aboveBar',
+          color: cand.kind === 'bull_ob' ? '#089981' : '#f23645',
+          shape: 'square',
+          text: `${timeframeTag} ${obShort}`,
+        });
+      }
+
+      cand.list.push({
+        block: {
+          id: `ob_${timeframeTag}_${cand.kind}_${ob.time}`,
+          kind: cand.kind,
+          timeframeTag,
+          originTime: ob.time as UTCTimestamp,
+          originBarTime,
+          startTime,
+          endTime: reaction.endTime,
+          top: cand.top,
+          mid,
+          bottom: cand.bottom,
+          status,
+          retestCount: reaction.repeatCount,
+          bosConfirmed: cand.bosConfirmed,
+        },
+        markers,
+      });
+    }
+  }
+
+  // Prioritize active (fresh/tested) order blocks plus most recent broken historical OB
+  const sortKeep = (items: { block: OrderBlockZone; markers: SeriesMarker<Time>[] }[]) => {
+    const activeOnes = items.filter((it) => it.block.status !== 'broken').slice(-3);
+    const brokenOnes = items.filter((it) => it.block.status === 'broken').slice(-1);
+    return [...brokenOnes, ...activeOnes];
+  };
+
+  const kept = [...sortKeep(bullItems), ...sortKeep(bearItems)];
+  return {
+    blocks: kept.map((k) => k.block),
+    markers: kept.flatMap((k) => k.markers),
+  };
+}
+
+/**
+ * SMC Institutional Order Blocks (1H + 5M) with BOS/FVG confirmation,
+ * 50% Equilibrium line, and Fresh / Tested / Broken mitigation lifecycle.
+ */
+export function detectOrderBlocks(
+  chartBars: Candle[],
+  bars1h: Candle[] = [],
+  bars5m: Candle[] = [],
+  activeTimeframe = '5m'
+): {
+  blocks: OrderBlockZone[];
+  markers: SeriesMarker<Time>[];
+  summary: string | null;
+} {
+  if (chartBars.length < 25) return { blocks: [], markers: [], summary: null };
+
+  const htfSource = activeTimeframe === '1h' ? chartBars : bars1h;
+  const htfRes = htfSource.length >= 25 ? scanOrderBlocksForTf(htfSource, chartBars, '1H') : { blocks: [], markers: [] };
+
+  const ltfTag: '5M' | 'CHART' = activeTimeframe === '5m' ? '5M' : 'CHART';
+  const ltfRes =
+    activeTimeframe !== '1h'
+      ? scanOrderBlocksForTf(chartBars, chartBars, ltfTag)
+      : bars5m.length >= 25
+        ? scanOrderBlocksForTf(bars5m, chartBars, '5M')
+        : { blocks: [], markers: [] };
+
+  const blocks = [...htfRes.blocks, ...ltfRes.blocks];
+  const markers = [...htfRes.markers, ...ltfRes.markers].sort((a, b) => Number(a.time) - Number(b.time));
+
+  const freshCount = blocks.filter((b) => b.status === 'fresh').length;
+  const testedCount = blocks.filter((b) => b.status === 'tested').length;
+  const summary = blocks.length ? `${freshCount} Fresh · ${testedCount} Tested` : null;
+
+  return { blocks, markers, summary };
 }

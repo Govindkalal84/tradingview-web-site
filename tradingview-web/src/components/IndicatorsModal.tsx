@@ -31,6 +31,14 @@ const CATALOG: IndicatorCatalogItem[] = [
     description: 'Spots bull traps (FAKE BUY) & bear traps (FAKE SELL) where price sweeps highs/lows and fails',
   },
   {
+    type: 'order_blocks',
+    name: 'Order Blocks (1H + 5M SMC Accurate)',
+    params: 'BOS/FVG + 50% EQ',
+    category: 'Community',
+    color: '#7c3aed',
+    description: 'Accurate institutional Order Blocks confirmed by BOS/FVG displacement, 50% equilibrium line, and Fresh/Tested/Broken status',
+  },
+  {
     type: 'supply_demand',
     name: 'Origin & Repeat Buy/Sell Zones (1H + 5M)',
     params: '1H+5M Origin & Repeat',
@@ -149,7 +157,7 @@ export default function IndicatorsModal({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search indicators (Actual Buy, Fakeout, Supply/Demand, Supertrend, EMA...)"
+            placeholder="Search indicators (Order Blocks, Actual Buy, Fakeout, Supertrend, EMA...)"
             className="w-full bg-transparent text-sm outline-none"
           />
         </div>

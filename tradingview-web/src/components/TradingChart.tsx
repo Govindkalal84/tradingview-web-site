@@ -50,10 +50,12 @@ import {
   detectActualBuySell,
   detectFairValueGaps,
   detectFakeBuySell,
+  detectOrderBlocks,
   detectSupplyDemandZones,
   getTimeframeBias,
   toHeikinAshi,
   type FvgZone,
+  type OrderBlockZone,
   type SupplyDemandZone,
 } from '@/services/indicatorEngine';
 import { subscribeLiveCandle } from '@/services/marketWebSocket';
@@ -185,6 +187,8 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
   const fvgZonesRef = useRef<FvgZone[]>([]);
   const sdZonesRef = useRef<SupplyDemandZone[]>([]);
   const sdMarkersRef = useRef<SeriesMarker<Time>[]>([]);
+  const orderBlocksRef = useRef<OrderBlockZone[]>([]);
+  const obMarkersRef = useRef<SeriesMarker<Time>[]>([]);
   const actualMarkersRef = useRef<SeriesMarker<Time>[]>([]);
   const fakeMarkersRef = useRef<SeriesMarker<Time>[]>([]);
   const supertrendMarkersRef = useRef<SeriesMarker<Time>[]>([]);
@@ -218,6 +222,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
   const [actualSummary, setActualSummary] = useState<string | null>(null);
   const [fakeSummary, setFakeSummary] = useState<string | null>(null);
   const [sdSummary, setSdSummary] = useState<string | null>(null);
+  const [obSummary, setObSummary] = useState<string | null>(null);
   const [countdown, setCountdown] = useState('--:--');
   const [toast, setToast] = useState('');
   const [replayIndex, setReplayIndex] = useState<number | null>(null);
@@ -278,6 +283,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     if (isVisible('actual_pressure')) merged.push(...actualMarkersRef.current);
     if (isVisible('fake_trap')) merged.push(...fakeMarkersRef.current);
     if (isVisible('supply_demand')) merged.push(...sdMarkersRef.current);
+    if (isVisible('order_blocks')) merged.push(...obMarkersRef.current);
     if (isVisible('supertrend')) merged.push(...supertrendMarkersRef.current);
     merged.sort((a, b) => Number(a.time) - Number(b.time));
 
@@ -344,6 +350,57 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
           if (ox !== null) {
             parts.push(
               `<rect x="${ox - 4}" y="${ry}" width="8" height="${rh}" fill="none" stroke="${textCol}" stroke-width="1.5" />`
+            );
+          }
+        }
+        parts.push(
+          `<text x="${rx + 5}" y="${ry + Math.min(11, Math.max(9, rh - 2))}" fill="${textCol}" font-size="9" font-weight="700">${label}</text>`
+        );
+      }
+    }
+
+    const obInd = indicatorsRef.current.find((i) => i.type === 'order_blocks');
+    if (obInd && obInd.visible) {
+      for (const ob of orderBlocksRef.current) {
+        const x1 = chart.timeScale().timeToCoordinate(ob.startTime);
+        const x2 = chart.timeScale().timeToCoordinate(ob.endTime);
+        const y1 = activeSeries.priceToCoordinate(ob.top);
+        const yMid = activeSeries.priceToCoordinate(ob.mid);
+        const y2 = activeSeries.priceToCoordinate(ob.bottom);
+        if (x1 === null || x2 === null || y1 === null || y2 === null) continue;
+        const isBull = ob.kind === 'bull_ob';
+        const isBroken = ob.status === 'broken';
+        const is1h = ob.timeframeTag === '1H';
+        const alpha = isBroken ? 0.05 : ob.status === 'fresh' ? 0.22 : 0.15;
+        const fill = isBull ? `rgba(16,185,129,${alpha})` : `rgba(239,68,68,${alpha})`;
+        const stroke = isBull ? 'rgba(16,185,129,0.9)' : 'rgba(239,68,68,0.9)';
+        const dash = isBroken ? 'stroke-dasharray="3,3"' : '';
+        const rx = Math.min(x1, x2);
+        const ry = Math.min(y1, y2);
+        const rw = Math.max(20, Math.abs(x2 - x1));
+        const rh = Math.max(8, Math.abs(y2 - y1));
+        const statusTxt =
+          ob.status === 'fresh'
+            ? 'FRESH'
+            : ob.status === 'tested'
+              ? `TESTED ×${ob.retestCount}`
+              : 'BROKEN';
+        const label = `${ob.timeframeTag} ${isBull ? '+OB' : '-OB'} ${statusTxt}`;
+        const textCol = isBull ? '#059669' : '#dc2626';
+
+        parts.push(
+          `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="${fill}" stroke="${stroke}" stroke-width="${is1h ? '1.5' : '1'}" ${dash} />`
+        );
+        if (yMid !== null && !isBroken) {
+          parts.push(
+            `<line x1="${rx}" y1="${yMid}" x2="${rx + rw}" y2="${yMid}" stroke="${stroke}" stroke-width="1" stroke-dasharray="4,3" />`
+          );
+        }
+        if (ob.originBarTime !== null) {
+          const ox = chart.timeScale().timeToCoordinate(ob.originBarTime);
+          if (ox !== null) {
+            parts.push(
+              `<rect x="${ox - 4}" y="${ry}" width="8" height="${rh}" fill="none" stroke="${textCol}" stroke-width="1.6" />`
             );
           }
         }
@@ -569,6 +626,12 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     sdZonesRef.current = sdRes.zones;
     sdMarkersRef.current = sdRes.markers;
     setSdSummary(sdRes.summary);
+
+    const obRes = detectOrderBlocks(bars, bars1h, bars5m, tf);
+    orderBlocksRef.current = obRes.blocks;
+    obMarkersRef.current = obRes.markers;
+    setObSummary(obRes.summary);
+
     syncMarkers(indicatorsRef.current);
   };
 
@@ -1382,6 +1445,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
                     {ind.type === 'actual_pressure' && actualSummary && settings.showIndicatorValues ? ` · ${actualSummary}` : ''}
                     {ind.type === 'fake_trap' && fakeSummary && settings.showIndicatorValues ? ` · ${fakeSummary}` : ''}
                     {ind.type === 'supply_demand' && sdSummary && settings.showIndicatorValues ? ` · ${sdSummary}` : ''}
+                    {ind.type === 'order_blocks' && obSummary && settings.showIndicatorValues ? ` · ${obSummary}` : ''}
                   </span>
                   <button onClick={() => onToggleIndicatorVisible?.(ind.id)} className="text-[#787b86] hover:text-[#131722] dark:hover:text-white">
                     {ind.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}

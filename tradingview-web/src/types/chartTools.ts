@@ -76,6 +76,7 @@ export type IndicatorId =
   | 'actual_pressure'
   | 'fake_trap'
   | 'supply_demand'
+  | 'order_blocks'
   | 'supertrend';
 
 export interface ActiveIndicator {
