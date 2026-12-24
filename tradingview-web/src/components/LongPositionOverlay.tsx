@@ -62,7 +62,7 @@ function computePositionProgress(
   let latestBar: Candle | null = null;
 
   for (const b of bars) {
-    if (b.time < pos.entryTime) continue;
+    if (b.time <= pos.entryTime) continue;
     if (b.time > pos.exitTime) break;
     latestBar = b;
     if (!isShort) {
@@ -155,6 +155,7 @@ export default function LongPositionOverlay({
   const containerRef = useRef<HTMLDivElement>(null);
   const [, setSyncTick] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [toolbarPos, setToolbarPos] = useState<{ top: number; left: number } | null>(null);
 
   const positionsRef = useRef(positions);
@@ -167,6 +168,7 @@ export default function LongPositionOverlay({
   useEffect(() => {
     if (selectedId && !positions.some((p) => p.id === selectedId)) {
       setSelectedId(null);
+      setEditingId(null);
       setToolbarPos(null);
     }
   }, [positions, selectedId]);
@@ -294,7 +296,11 @@ export default function LongPositionOverlay({
       dragRef.current = null;
       chart?.applyOptions({ handleScroll: true, handleScale: true });
       if (!drag.moved) {
-        setSelectedId((prev) => (prev === drag.id ? null : drag.id));
+        setSelectedId((prev) => {
+          const next = prev === drag.id ? null : drag.id;
+          if (next === null) setEditingId(null);
+          return next;
+        });
         setToolbarPos(null);
       }
     };
@@ -311,14 +317,14 @@ export default function LongPositionOverlay({
     return <div ref={containerRef} className="pointer-events-none absolute inset-0 z-20 overflow-hidden" />;
   }
 
-  const selectedPos = selectedId ? positions.find((p) => p.id === selectedId) : null;
+  const editingPos = editingId ? positions.find((p) => p.id === editingId) : null;
   let computedToolbarStyle: { top: number; left: number } = { top: 12, left: 220 };
   if (toolbarPos) {
     computedToolbarStyle = toolbarPos;
-  } else if (selectedPos) {
-    const sx = timeToPixelX(chart, selectedPos.entryTime, bars, timeframeSeconds);
-    const syTarget = series.priceToCoordinate(selectedPos.targetPrice);
-    const syStop = series.priceToCoordinate(selectedPos.stopPrice);
+  } else if (editingPos) {
+    const sx = timeToPixelX(chart, editingPos.entryTime, bars, timeframeSeconds);
+    const syTarget = series.priceToCoordinate(editingPos.targetPrice);
+    const syStop = series.priceToCoordinate(editingPos.stopPrice);
     if (sx !== null && syTarget !== null && syStop !== null) {
       const boxTop = Math.min(syTarget, syStop);
       const elW = containerRef.current?.clientWidth ?? 900;
@@ -330,7 +336,7 @@ export default function LongPositionOverlay({
 
   return (
     <div ref={containerRef} className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
-      {selectedPos && (
+      {editingPos && (
         <div
           style={computedToolbarStyle}
           className="tv-surface pointer-events-auto absolute z-30 flex items-center gap-2 rounded-lg border border-[#e0e3eb] px-2.5 py-1.5 text-xs shadow-xl dark:border-[#2a2e39]"
@@ -352,52 +358,53 @@ export default function LongPositionOverlay({
             <GripVertical className="h-3.5 w-3.5" />
           </div>
           <span className="font-semibold">
-            {selectedPos.side === 'short' ? 'Short' : 'Long'}
+            {editingPos.side === 'short' ? 'Short' : 'Long'}
           </span>
           <div className="flex items-center gap-1" title="Profit (Target) Color & Opacity">
             <span className="text-[11px] text-[#787b86]">TP</span>
             <ColorPickerPopover
-              value={selectedPos.profitColor ?? 'rgba(8, 153, 129, 0.22)'}
+              value={editingPos.profitColor ?? 'rgba(8, 153, 129, 0.22)'}
               onChange={(col) =>
-                onChange(positions.map((p) => (p.id === selectedPos.id ? { ...p, profitColor: col } : p)))
+                onChange(positions.map((p) => (p.id === editingPos.id ? { ...p, profitColor: col } : p)))
               }
             />
           </div>
           <div className="flex items-center gap-1" title="Stop Loss Color & Opacity">
             <span className="text-[11px] text-[#787b86]">SL</span>
             <ColorPickerPopover
-              value={selectedPos.stopColor ?? 'rgba(242, 54, 69, 0.22)'}
+              value={editingPos.stopColor ?? 'rgba(242, 54, 69, 0.22)'}
               onChange={(col) =>
-                onChange(positions.map((p) => (p.id === selectedPos.id ? { ...p, stopColor: col } : p)))
+                onChange(positions.map((p) => (p.id === editingPos.id ? { ...p, stopColor: col } : p)))
               }
             />
           </div>
           <div className="flex items-center gap-1" title="Entry Line Color">
             <span className="text-[11px] text-[#787b86]">Line</span>
             <ColorPickerPopover
-              value={selectedPos.lineColor ?? '#787b86'}
+              value={editingPos.lineColor ?? '#787b86'}
               onChange={(col) =>
-                onChange(positions.map((p) => (p.id === selectedPos.id ? { ...p, lineColor: col } : p)))
+                onChange(positions.map((p) => (p.id === editingPos.id ? { ...p, lineColor: col } : p)))
               }
             />
           </div>
           <button
             type="button"
-            title={selectedPos.locked ? 'Unlock position' : 'Lock position'}
+            title={editingPos.locked ? 'Unlock position' : 'Lock position'}
             onClick={() =>
-              onChange(positions.map((p) => (p.id === selectedPos.id ? { ...p, locked: !p.locked } : p)))
+              onChange(positions.map((p) => (p.id === editingPos.id ? { ...p, locked: !p.locked } : p)))
             }
             className={`rounded p-1 hover:bg-[#f0f3fa] dark:hover:bg-[#2a2e39] ${
-              selectedPos.locked ? 'text-[#2962ff]' : 'text-[#787b86]'
+              editingPos.locked ? 'text-[#2962ff]' : 'text-[#787b86]'
             }`}
           >
-            {selectedPos.locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+            {editingPos.locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
           </button>
           <button
             type="button"
             title="Delete position"
             onClick={() => {
-              const id = selectedPos.id;
+              const id = editingPos.id;
+              setEditingId(null);
               setSelectedId(null);
               setToolbarPos(null);
               onDelete(id);
@@ -409,7 +416,7 @@ export default function LongPositionOverlay({
           <button
             type="button"
             onClick={() => {
-              setSelectedId(null);
+              setEditingId(null);
               setToolbarPos(null);
             }}
             className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-[#2962ff] hover:bg-[#2962ff]/10"
@@ -488,7 +495,7 @@ export default function LongPositionOverlay({
 
         return (
           <div key={pos.id} className="pointer-events-none absolute inset-0">
-            {/* TP Zone (light base + darker active trend shading on left up to progress candle) */}
+            {/* TP Zone (light base + darker active trend shading bounded to actual moved price until TP breach) */}
             <div
               onPointerDown={beginDrag('entry')}
               style={{
@@ -497,19 +504,24 @@ export default function LongPositionOverlay({
                 width,
                 height: tpHeight,
                 backgroundColor: profitLight,
-                borderColor: `${profitBorder}55`,
               }}
-              className={`pointer-events-auto absolute border-x border-y ${isPosLocked ? 'cursor-default' : 'cursor-move'}`}
+              className={`pointer-events-auto absolute ${isPosLocked ? 'cursor-default' : 'cursor-move'}`}
             >
-              {progress && progress.zone === 'tp' && progressRelX > 2 && (
-                <div
-                  style={{ width: progressRelX, height: '100%', backgroundColor: profitDark }}
-                  className="pointer-events-none absolute left-0 top-0"
-                />
-              )}
+              {progress && progress.zone === 'tp' && progressRelX > 2 && progressY !== null && (() => {
+                const dTop = Math.max(0, Math.min(yEntry, progressY) - tpTop);
+                const dBot = Math.min(tpHeight, Math.max(yEntry, progressY) - tpTop);
+                const dH = Math.max(0, dBot - dTop);
+                if (dH <= 0) return null;
+                return (
+                  <div
+                    style={{ left: 0, top: dTop, width: progressRelX, height: dH, backgroundColor: profitDark }}
+                    className="pointer-events-none absolute"
+                  />
+                );
+              })()}
             </div>
 
-            {/* SL Zone (light base + darker active trend shading if price moves into SL side) */}
+            {/* SL Zone (light base + darker active trend shading bounded to actual moved price until SL breach) */}
             <div
               onPointerDown={beginDrag('entry')}
               style={{
@@ -518,16 +530,21 @@ export default function LongPositionOverlay({
                 width,
                 height: slHeight,
                 backgroundColor: stopLight,
-                borderColor: `${stopBorder}55`,
               }}
-              className={`pointer-events-auto absolute border-x border-y ${isPosLocked ? 'cursor-default' : 'cursor-move'}`}
+              className={`pointer-events-auto absolute ${isPosLocked ? 'cursor-default' : 'cursor-move'}`}
             >
-              {progress && progress.zone === 'sl' && progressRelX > 2 && (
-                <div
-                  style={{ width: progressRelX, height: '100%', backgroundColor: stopDark }}
-                  className="pointer-events-none absolute left-0 top-0"
-                />
-              )}
+              {progress && progress.zone === 'sl' && progressRelX > 2 && progressY !== null && (() => {
+                const dTop = Math.max(0, Math.min(yEntry, progressY) - slTop);
+                const dBot = Math.min(slHeight, Math.max(yEntry, progressY) - slTop);
+                const dH = Math.max(0, dBot - dTop);
+                if (dH <= 0) return null;
+                return (
+                  <div
+                    style={{ left: 0, top: dTop, width: progressRelX, height: dH, backgroundColor: stopDark }}
+                    className="pointer-events-none absolute"
+                  />
+                );
+              })()}
             </div>
 
             {/* Diagonal dashed connector line from Entry to current/hit trend point */}
@@ -603,7 +620,7 @@ export default function LongPositionOverlay({
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
-                      setSelectedId((prev) => (prev === pos.id ? null : pos.id));
+                      setEditingId((prev) => (prev === pos.id ? null : pos.id));
                       setToolbarPos(null);
                     }}
                     className="grid h-4 w-4 place-items-center rounded-full bg-[#131722]/80 text-white hover:bg-[#2962ff]"
