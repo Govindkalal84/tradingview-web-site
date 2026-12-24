@@ -301,7 +301,13 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     const activeSeries = getMainSeries();
     if (!svg || !chart || !activeSeries) return;
 
-    const parts: string[] = [];
+    const leftOffset = chart.priceScale('left').width();
+    const plotRight = Math.max(leftOffset + 20, (svg.clientWidth || 1200) - chart.priceScale('right').width());
+    const plotHeight = svg.clientHeight || 2000;
+    const parts: string[] = [
+      `<defs><clipPath id="tv-plot-clip"><rect x="${leftOffset}" y="0" width="${plotRight - leftOffset}" height="${plotHeight}" /></clipPath></defs>`,
+      `<g clip-path="url(#tv-plot-clip)">`,
+    ];
 
     const fvgInd = indicatorsRef.current.find((i) => i.type === 'fvg');
     if (fvgInd && fvgInd.visible) {
@@ -337,7 +343,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         const fill = isBuy ? `rgba(8,153,129,${alpha})` : `rgba(242,54,69,${alpha})`;
         const stroke = isBuy ? 'rgba(8,153,129,0.85)' : 'rgba(242,54,69,0.85)';
         const dash = z.active ? '' : 'stroke-dasharray="4,3"';
-        const rx = Math.min(x1, x2);
+        const rx = leftOffset + Math.min(x1, x2);
         const ry = Math.min(y1, y2);
         const rw = Math.max(18, Math.abs(x2 - x1));
         const rh = Math.max(6, Math.abs(y2 - y1));
@@ -351,11 +357,12 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
           const ox = chart.timeScale().timeToCoordinate(z.originBarTime);
           if (ox !== null) {
             parts.push(
-              `<rect x="${ox - 4}" y="${ry}" width="8" height="${rh}" fill="none" stroke="${textCol}" stroke-width="1.5" />`
+              `<rect x="${leftOffset + ox - 4}" y="${ry}" width="8" height="${rh}" fill="none" stroke="${textCol}" stroke-width="1.5" />`
             );
           }
         }
-        const labelX = rw >= 72 ? rx + rw - 6 : rx + 4;
+        const visRight = Math.min(rx + rw, plotRight);
+        const labelX = rw >= 72 ? visRight - 6 : Math.max(leftOffset + 4, rx + 4);
         const anchor = rw >= 72 ? 'end' : 'start';
         parts.push(
           `<text x="${labelX}" y="${ry + Math.min(11, Math.max(9, rh - 2))}" fill="${textCol}" font-size="9" font-weight="700" text-anchor="${anchor}">${label}</text>`
@@ -379,7 +386,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         const fill = isBull ? `rgba(16,185,129,${alpha})` : `rgba(239,68,68,${alpha})`;
         const stroke = isBull ? 'rgba(16,185,129,0.9)' : 'rgba(239,68,68,0.9)';
         const dash = isBroken ? 'stroke-dasharray="3,3"' : '';
-        const rx = Math.min(x1, x2);
+        const rx = leftOffset + Math.min(x1, x2);
         const ry = Math.min(y1, y2);
         const rw = Math.max(20, Math.abs(x2 - x1));
         const rh = Math.max(8, Math.abs(y2 - y1));
@@ -404,11 +411,12 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
           const ox = chart.timeScale().timeToCoordinate(ob.originBarTime);
           if (ox !== null) {
             parts.push(
-              `<rect x="${ox - 4}" y="${ry}" width="8" height="${rh}" fill="none" stroke="${textCol}" stroke-width="1.6" />`
+              `<rect x="${leftOffset + ox - 4}" y="${ry}" width="8" height="${rh}" fill="none" stroke="${textCol}" stroke-width="1.6" />`
             );
           }
         }
-        const labelX = rw >= 72 ? rx + rw - 6 : rx + 4;
+        const visRight = Math.min(rx + rw, plotRight);
+        const labelX = rw >= 72 ? visRight - 6 : Math.max(leftOffset + 4, rx + 4);
         const anchor = rw >= 72 ? 'end' : 'start';
         parts.push(
           `<text x="${labelX}" y="${ry + Math.min(11, Math.max(9, rh - 2))}" fill="${textCol}" font-size="9" font-weight="700" text-anchor="${anchor}">${label}</text>`
@@ -481,7 +489,19 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
       }
     }
 
+    parts.push('</g>');
     svg.innerHTML = parts.join('');
+  };
+
+  const redrawSvgRef = useRef(redrawSvg);
+  redrawSvgRef.current = redrawSvg;
+  const rafRedrawRef = useRef<number | null>(null);
+  const scheduleRedraw = () => {
+    if (rafRedrawRef.current !== null) return;
+    rafRedrawRef.current = window.requestAnimationFrame(() => {
+      rafRedrawRef.current = null;
+      redrawSvgRef.current();
+    });
   };
 
   useImperativeHandle(ref, () => ({
@@ -667,6 +687,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
       onPriceUpdate?.(bars[bars.length - 1].close);
     }
     redrawSvg();
+    scheduleRedraw();
   };
 
   const syncPriceLines = (bars: Candle[], s: ChartSettings) => {
@@ -745,15 +766,45 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     compareRef.current = cmp;
     setChartReadyTick((t) => t + 1);
 
+    const el = containerRef.current;
     const ro = new ResizeObserver(() => {
-      if (!containerRef.current) return;
-      chart.applyOptions({ width: containerRef.current.clientWidth, height: containerRef.current.clientHeight });
-      redrawSvg();
+      if (!el) return;
+      chart.applyOptions({ width: el.clientWidth, height: el.clientHeight });
+      scheduleRedraw();
     });
-    ro.observe(containerRef.current);
-    chart.timeScale().subscribeVisibleTimeRangeChange(redrawSvg);
+    ro.observe(el);
+    chart.timeScale().subscribeVisibleTimeRangeChange(scheduleRedraw);
+    chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleRedraw);
+
+    let pointerDragging = false;
+    const onPointerDown = () => {
+      pointerDragging = true;
+      scheduleRedraw();
+    };
+    const onPointerMove = () => {
+      if (pointerDragging) scheduleRedraw();
+    };
+    const onPointerUp = () => {
+      if (pointerDragging) {
+        pointerDragging = false;
+        scheduleRedraw();
+      }
+    };
+    const onWheel = () => scheduleRedraw();
+    el.addEventListener('pointerdown', onPointerDown, { passive: true });
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', onPointerUp, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: true });
 
     return () => {
+      el.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      el.removeEventListener('wheel', onWheel);
+      if (rafRedrawRef.current !== null) {
+        window.cancelAnimationFrame(rafRedrawRef.current);
+        rafRedrawRef.current = null;
+      }
       ro.disconnect();
       chart.remove();
     };
@@ -863,6 +914,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     syncPriceLines(candlesDataRef.current, settings);
     syncHlineDrawings();
     redrawSvg();
+    scheduleRedraw();
   }, [dark, settings, chartType, indicators, magnetOn, hideDrawings, symbolItem.symbol, timeframe]);
 
   useEffect(() => {
@@ -973,14 +1025,17 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
       onSourceChange(source);
       applyBarsToChart(candles);
       syncPriceLines(candles, settings);
-      if (candles.length) chartRef.current?.timeScale().fitContent();
+      if (candles.length) {
+        chartRef.current?.timeScale().fitContent();
+        scheduleRedraw();
+      }
 
       fetchBackendOrderBlocks(symbolItem, timeframe).then((beRes) => {
         if (cancelled || !beRes) return;
         backendOrderBlocksRef.current = { blocks: beRes.blocks, source: beRes.source };
         if (fullCandlesRef.current.length) {
           updateIndicatorsData(fullCandlesRef.current);
-          redrawSvg();
+          scheduleRedraw();
         }
       });
 
@@ -1005,7 +1060,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
           Promise.all(mtfTasks).then(() => {
             if (!cancelled && fullCandlesRef.current.length) {
               updateIndicatorsData(fullCandlesRef.current);
-              redrawSvg();
+              scheduleRedraw();
             }
           });
         }
@@ -1031,8 +1086,8 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
         volRef.current?.update({ time: t, value: bar.volume, color: bar.close >= bar.open ? 'rgba(8,153,129,0.28)' : 'rgba(242,54,69,0.28)' });
         if (isNewBar) {
           updateIndicatorsData(arr);
-          redrawSvg();
         }
+        scheduleRedraw();
         setHudBar(bar);
         onPriceUpdate?.(bar.close);
       });

@@ -800,6 +800,9 @@ function scanOrderBlocksForTf(
           ? 'tested'
           : 'fresh';
 
+      // Do not display historical broken OBs whose origin occurred before the loaded chart window
+      if (status === 'broken' && ob.time < chartStartTime) continue;
+
       const originBarTime = alignTimeToChart(ob.time, evalBars);
       const startTime = (ob.time < chartStartTime ? chartStartTime : ob.time) as UTCTimestamp;
       const mid = Number(((cand.top + cand.bottom) / 2).toFixed(4));
