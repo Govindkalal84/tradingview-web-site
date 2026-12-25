@@ -1,44 +1,29 @@
 package com.tradingview.history_service.service;
 
 import com.tradingview.history_service.model.Candle;
-import com.tradingview.history_service.repository.CandleRepository;
 import com.tradingview.history_service.response.OrderBlockResponse;
 import com.tradingview.history_service.response.OrderBlockScanResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
 public class OrderBlockService {
 
-    private static final Pattern KLINE_ROW_PATTERN = Pattern.compile(
-            "\\[(\\d+),\"([^\"]+)\",\"([^\"]+)\",\"([^\"]+)\",\"([^\"]+)\",\"([^\"]+)\""
-    );
-
-    private final CandleRepository candleRepository;
-    private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(4))
-            .build();
+    private final ExternalCandleLoader externalCandleLoader;
 
     /**
-     * Scans deep historical candles (PostgreSQL first, Binance 1000-bar fallback for crypto)
+     * Scans deep historical candles (PostgreSQL first, external fallback for crypto/Gold)
      * across both 1H ("60") and the requested timeframe to detect previous institutional Order Blocks.
      */
     public OrderBlockScanResponse scanOrderBlocks(String symbol, String resolution) {
         String sym = symbol.trim().toUpperCase();
         String res = resolution.trim();
 
-        BarLoadResult chartLoad = loadDeepBars(sym, res);
+        ExternalCandleLoader.BarLoadResult chartLoad = externalCandleLoader.loadBars(sym, res);
         List<Candle> chartBars = chartLoad.bars();
         if (chartBars.size() < 25) {
             return OrderBlockScanResponse.builder()
@@ -54,7 +39,7 @@ public class OrderBlockService {
         int scanned = chartBars.size();
 
         if (!"60".equals(res)) {
-            BarLoadResult htfLoad = loadDeepBars(sym, "60");
+            ExternalCandleLoader.BarLoadResult htfLoad = externalCandleLoader.loadBars(sym, "60");
             if (htfLoad.bars().size() >= 25) {
                 scanned += htfLoad.bars().size();
                 results.addAll(detectForTimeframe(htfLoad.bars(), chartBars, "1H"));
@@ -63,7 +48,7 @@ public class OrderBlockService {
             results.addAll(detectForTimeframe(chartBars, chartBars, ltfTag));
         } else {
             results.addAll(detectForTimeframe(chartBars, chartBars, "1H"));
-            BarLoadResult ltfLoad = loadDeepBars(sym, "5");
+            ExternalCandleLoader.BarLoadResult ltfLoad = externalCandleLoader.loadBars(sym, "5");
             if (ltfLoad.bars().size() >= 25) {
                 scanned += ltfLoad.bars().size();
                 results.addAll(detectForTimeframe(ltfLoad.bars(), chartBars, "5M"));
@@ -77,68 +62,6 @@ public class OrderBlockService {
                 .scannedCandles(scanned)
                 .blocks(results)
                 .build();
-    }
-
-    private BarLoadResult loadDeepBars(String symbol, String resolution) {
-        List<Candle> dbBars = candleRepository.findBySymbolAndResolutionOrderByTimeAsc(symbol, resolution);
-        if (dbBars.size() >= 30) {
-            return new BarLoadResult(dbBars, "PostgreSQL");
-        }
-        if (symbol.endsWith("USDT")) {
-            List<Candle> remoteBars = fetchBinanceKlines(symbol, toBinanceInterval(resolution));
-            if (!remoteBars.isEmpty()) {
-                return new BarLoadResult(remoteBars, "Binance Vision (Backend Deep Scan)");
-            }
-        }
-        return new BarLoadResult(dbBars, "PostgreSQL");
-    }
-
-    private String toBinanceInterval(String resolution) {
-        return switch (resolution) {
-            case "1" -> "1m";
-            case "3" -> "3m";
-            case "5" -> "5m";
-            case "15" -> "15m";
-            case "30" -> "30m";
-            case "60" -> "1h";
-            case "240" -> "4h";
-            case "1D", "D" -> "1d";
-            case "1W", "W" -> "1w";
-            case "1M", "M" -> "1M";
-            default -> "5m";
-        };
-    }
-
-    private List<Candle> fetchBinanceKlines(String symbol, String interval) {
-        List<Candle> bars = new ArrayList<>();
-        try {
-            String url = "https://data-api.binance.vision/api/v3/klines?symbol=" + symbol
-                    + "&interval=" + interval + "&limit=1000";
-            HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(Duration.ofSeconds(4))
-                    .GET()
-                    .build();
-            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() != 200 || resp.body() == null) {
-                return bars;
-            }
-            Matcher m = KLINE_ROW_PATTERN.matcher(resp.body());
-            while (m.find()) {
-                bars.add(Candle.builder()
-                        .symbol(symbol)
-                        .resolution(interval)
-                        .time(Long.parseLong(m.group(1)) / 1000L)
-                        .open(Double.parseDouble(m.group(2)))
-                        .high(Double.parseDouble(m.group(3)))
-                        .low(Double.parseDouble(m.group(4)))
-                        .close(Double.parseDouble(m.group(5)))
-                        .volume(Double.parseDouble(m.group(6)))
-                        .build());
-            }
-        } catch (Exception ignored) {
-            // Fall back cleanly if external feed is unreachable
-        }
-        return bars;
     }
 
     private List<OrderBlockResponse> detectForTimeframe(
@@ -343,6 +266,4 @@ public class OrderBlockService {
         }
         return atr;
     }
-
-    private record BarLoadResult(List<Candle> bars, String source) {}
 }

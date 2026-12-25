@@ -17,7 +17,7 @@ export const WATCHLIST_SYMBOLS: SymbolItem[] = [
   { symbol: 'BTCUSDT', name: 'Bitcoin / TetherUS', exchange: 'BINANCE', assetClass: 'crypto', basePrice: 95800, color: '#f7931a', tag: 'B', binanceSymbol: 'BTCUSDT' },
   { symbol: 'ETHUSDT', name: 'Ethereum / TetherUS', exchange: 'BINANCE', assetClass: 'crypto', basePrice: 3450, color: '#627eea', tag: 'E', binanceSymbol: 'ETHUSDT' },
   { symbol: 'SOLUSDT', name: 'Solana / TetherUS', exchange: 'BINANCE', assetClass: 'crypto', basePrice: 215, color: '#00bfa5', tag: 'S', binanceSymbol: 'SOLUSDT' },
-  { symbol: 'XAUUSD', name: 'Gold Spot / US Dollar', exchange: 'OANDA', assetClass: 'gold', basePrice: 2685.40, color: '#eab308', tag: 'Au' },
+  { symbol: 'XAUUSD', name: 'Gold Spot / US Dollar', exchange: 'SWISSQUOTE', assetClass: 'gold', basePrice: 3636.40, color: '#eab308', tag: 'Au' },
   { symbol: 'EURUSD', name: 'Euro / US Dollar', exchange: 'FOREXCOM', assetClass: 'forex', basePrice: 1.0542, color: '#2563eb', tag: '€' },
   { symbol: 'GBPUSD', name: 'British Pound / US Dollar', exchange: 'FOREXCOM', assetClass: 'forex', basePrice: 1.2922, color: '#0ea5e9', tag: '£' },
   { symbol: 'AAPL', name: 'Apple Inc.', exchange: 'NASDAQ', assetClass: 'stock', basePrice: 242.50, color: '#1e293b', tag: 'A' },

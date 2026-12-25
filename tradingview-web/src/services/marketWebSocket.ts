@@ -71,39 +71,92 @@ export function subscribeLiveCandle(
     ws.onerror = () => startSyntheticStream('Simulated');
   };
 
+  const startGoldPolling = () => {
+    const tfSec = (TIMEFRAMES.find((t) => t.value === tf) ?? TIMEFRAMES[0]).seconds;
+    let current: Candle | null = lastBar ? { ...lastBar } : null;
+
+    const pollGold = async () => {
+      if (closed) return;
+      try {
+        const res = await fetch('/api/gold/quote', { cache: 'no-store' });
+        if (!res.ok || closed) return;
+        const data = (await res.json()) as { price?: number; ts?: number };
+        const px = Number(data.price ?? 0);
+        if (!(px > 0)) return;
+
+        const nowSec = Math.floor((data.ts && data.ts > 0 ? data.ts : Date.now()) / 1000);
+        const bucketTime = nowSec - (nowSec % tfSec);
+
+        if (!current || bucketTime > current.time) {
+          current = {
+            time: bucketTime,
+            open: current ? current.close : px,
+            high: Math.max(current ? current.close : px, px),
+            low: Math.min(current ? current.close : px, px),
+            close: px,
+            volume: 1,
+          };
+        } else {
+          current = {
+            ...current,
+            high: Math.max(current.high, px),
+            low: Math.min(current.low, px),
+            close: px,
+            volume: current.volume + 1,
+          };
+        }
+        onBar(current, 'Real-time');
+      } catch {
+        // Ignore transient poll errors; next 1s tick retries
+      }
+    };
+
+    void pollGold();
+    timerId = window.setInterval(() => void pollGold(), 1000);
+  };
+
+  const connectFallback = () => {
+    if (closed) return;
+    if (item.symbol === 'XAUUSD') {
+      startGoldPolling();
+    } else if (item.binanceSymbol) {
+      connectBinance();
+    } else {
+      startSyntheticStream('Real-time');
+    }
+  };
+
   const canTryGatewayWs =
     typeof window !== 'undefined' &&
     !(window.location.protocol === 'https:' && GATEWAY_WS.startsWith('ws://'));
 
-  if (item.symbol === 'BTCUSDT' && tf === '1m' && canTryGatewayWs) {
+  if ((item.symbol === 'BTCUSDT' || item.symbol === 'XAUUSD') && tf === '1m' && canTryGatewayWs) {
     try {
       const ws = new WebSocket(GATEWAY_WS);
       activeWs = ws;
       let received = false;
 
       ws.onopen = () => {
-        ws.send(JSON.stringify({ action: 'subscribe', symbol: 'BTCUSDT', resolution: '1' }));
+        ws.send(JSON.stringify({ action: 'subscribe', symbol: item.symbol, resolution: '1' }));
       };
       ws.onmessage = (evt) => {
         received = true;
         onBar(JSON.parse(evt.data) as Candle, 'Gateway');
       };
       ws.onerror = () => {
-        if (!received && !closed) connectBinance();
+        if (!received && !closed) connectFallback();
       };
       window.setTimeout(() => {
         if (!received && !closed && ws.readyState !== WebSocket.OPEN) {
           ws.close();
-          connectBinance();
+          connectFallback();
         }
       }, 1800);
     } catch {
-      connectBinance();
+      connectFallback();
     }
-  } else if (item.binanceSymbol) {
-    connectBinance();
   } else {
-    startSyntheticStream('Real-time');
+    connectFallback();
   }
 
   return () => {
@@ -117,7 +170,41 @@ export function subscribeWatchlistQuotes(
   onQuote: (quote: TickerQuote) => void
 ): () => void {
   const crypto = WATCHLIST_SYMBOLS.filter((s) => s.binanceSymbol);
-  const nonCrypto = WATCHLIST_SYMBOLS.filter((s) => !s.binanceSymbol);
+  const goldItem = WATCHLIST_SYMBOLS.find((s) => s.symbol === 'XAUUSD');
+  const nonCrypto = WATCHLIST_SYMBOLS.filter((s) => !s.binanceSymbol && s.symbol !== 'XAUUSD');
+
+  let goldLow = goldItem?.basePrice ?? 3636.4;
+  let goldHigh = goldItem?.basePrice ?? 3636.4;
+  let goldOpen: number | null = null;
+  let stopped = false;
+
+  const pollGoldQuote = async () => {
+    if (stopped || !goldItem) return;
+    try {
+      const res = await fetch('/api/gold/quote', { cache: 'no-store' });
+      if (!res.ok || stopped) return;
+      const data = (await res.json()) as { price?: number };
+      const px = Number(data.price ?? 0);
+      if (!(px > 0)) return;
+      if (goldOpen === null) goldOpen = px;
+      goldLow = Math.min(goldLow, px);
+      goldHigh = Math.max(goldHigh, px);
+      const chg = Number((px - goldOpen).toFixed(2));
+      const pct = goldOpen > 0 ? Number(((chg / goldOpen) * 100).toFixed(2)) : 0;
+      onQuote({
+        symbol: 'XAUUSD',
+        last: px,
+        change: chg,
+        changePct: pct,
+        low24h: goldLow,
+        high24h: goldHigh,
+      });
+    } catch {
+      // Retry on next interval
+    }
+  };
+  void pollGoldQuote();
+  const goldTimer = window.setInterval(() => void pollGoldQuote(), 2000);
 
   const simState: Record<string, TickerQuote> = {};
   nonCrypto.forEach((s) => {
@@ -184,7 +271,9 @@ export function subscribeWatchlistQuotes(
   };
 
   return () => {
+    stopped = true;
     ws.close();
     window.clearInterval(simTimer);
+    window.clearInterval(goldTimer);
   };
 }

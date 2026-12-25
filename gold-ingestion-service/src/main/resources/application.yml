@@ -1,0 +1,17 @@
+server:
+  port: ${PORT:8085}
+
+spring:
+  application:
+    name: gold-ingestion-service
+
+ingestion:
+  gold:
+    feed-url: ${GOLD_FEED_URL:https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD}
+  streaming-service-url: ${STREAMING_SERVICE_URL:http://localhost:8083/api/v1/stream/publish}
+
+eureka:
+  client:
+    enabled: ${EUREKA_ENABLED:true}
+    service-url:
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka/}

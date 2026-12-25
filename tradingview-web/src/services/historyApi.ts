@@ -43,7 +43,24 @@ export async function fetchHistoricalCandles(
     }
   }
 
-  // 2. For Crypto, fetch 300 real candlesticks via Binance Vision REST
+  // 2. For XAUUSD, load real Gold candles via Next.js route if Gateway didn't serve DB rows
+  if (item.symbol === 'XAUUSD') {
+    try {
+      const res = await fetch(`/api/gold/history?interval=${encodeURIComponent(tf)}`, {
+        signal: AbortSignal.timeout(4500),
+      });
+      if (res.ok) {
+        const json: { source?: string; candles?: Candle[] } = await res.json();
+        if (json.candles && json.candles.length > 0) {
+          return { candles: json.candles, source: json.source ?? 'Gold Spot' };
+        }
+      }
+    } catch {
+      // Fallback below if network blocked
+    }
+  }
+
+  // 3. For Crypto, fetch 300 real candlesticks via Binance Vision REST
   if (item.binanceSymbol) {
     try {
       const res = await fetch(
@@ -67,7 +84,7 @@ export async function fetchHistoricalCandles(
     }
   }
 
-  // 3. Realistic history for Gold, Forex, and Stocks
+  // 4. Synthetic fallback for offline Forex/Stocks
   return {
     candles: generateSyntheticHistory(item.basePrice, tfMeta.seconds, 200),
     source: `${item.exchange} Feed`,

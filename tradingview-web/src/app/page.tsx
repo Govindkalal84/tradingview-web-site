@@ -230,7 +230,7 @@ export default function HomePage() {
 
       <RightSidebar
         activeTab={rightTab}
-        symbols={WATCHLIST_SYMBOLS.filter((s) => s.symbol === 'BTCUSDT')}
+        symbols={WATCHLIST_SYMBOLS.filter((s) => s.symbol === 'BTCUSDT' || s.symbol === 'XAUUSD')}
         quotes={quotes}
         activeSymbol={symbol}
         lastPrice={lastPrice}

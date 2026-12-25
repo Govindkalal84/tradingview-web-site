@@ -35,7 +35,9 @@ export default function WatchlistPanel({
       <div className="flex items-center justify-between border-b border-[#e0e3eb] px-3 py-2 text-[13px] font-semibold dark:border-[#2a2e39]">
         <span>Watchlist</span>
         <span className="text-[11px] font-normal text-[#787b86]">
-          {symbols.length === 1 ? 'BTC' : 'All markets'}
+          {symbols.length <= 2
+            ? symbols.map((s) => s.symbol.replace('USDT', '')).join(' · ')
+            : 'All markets'}
         </span>
       </div>
 

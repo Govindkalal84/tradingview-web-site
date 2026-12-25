@@ -16,6 +16,7 @@ import java.util.List;
 public class HistoricalDataService {
 
     private final CandleRepository candleRepository;
+    private final ExternalCandleLoader externalCandleLoader;
     private static final List<String> SUPPORTED_RESOLUTIONS = List.of("1", "5", "15", "60", "1D", "1W");
 
     // 1. Platform capabilities & supported timeframes
@@ -51,7 +52,17 @@ public class HistoricalDataService {
 
     // 3. Query DB bars & transform into TradingView columnar arrays
     public UdfHistoryResponse getBars(String symbol, String resolution, Long from, Long to) {
-        List<Candle> bars = candleRepository.findBars(symbol.trim().toUpperCase(), resolution, from, to);
+        String normalizedSymbol = symbol.trim().toUpperCase();
+        List<Candle> bars = candleRepository.findBars(normalizedSymbol, resolution, from, to);
+
+        if (bars.isEmpty() && "XAUUSD".equals(normalizedSymbol)) {
+            bars = externalCandleLoader.loadBars(normalizedSymbol, resolution).bars();
+            if (from != null && to != null) {
+                bars = bars.stream()
+                        .filter(b -> b.getTime() >= from && b.getTime() <= to)
+                        .toList();
+            }
+        }
 
         if (bars.isEmpty()) {
             return UdfHistoryResponse.builder()
